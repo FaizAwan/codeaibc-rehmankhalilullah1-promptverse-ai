@@ -1,0 +1,1086 @@
+
+(function(){
+"use strict";
+var L = window.PV;
+var ICONS = window.PV_ICONS || {};
+function icon(name, cls){
+  var inner = ICONS[name] || ICONS["sparkles"] || "";
+  return '<svg class="'+(cls||"")+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+inner+'</svg>';
+}
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+function $(sel,root){return (root||document).querySelector(sel);}
+function $all(sel,root){return Array.prototype.slice.call((root||document).querySelectorAll(sel));}
+
+/* ---------- data: the same 300-prompt library, composed in-browser ---------- */
+var CATEGORIES = L.IMAGE_CATEGORIES.concat(L.VIDEO_CATEGORIES).map(function(c){
+  return {name:c.name, slug:c.slug, kind:c.kind, hue:c.hue, style:c.style, count:c.entries.length};
+});
+var CAT_BY_SLUG = {}; CATEGORIES.forEach(function(c){CAT_BY_SLUG[c.slug]=c;});
+var PROMPTS = [];
+L.IMAGE_CATEGORIES.concat(L.VIDEO_CATEGORIES).forEach(function(cat, catIdx){
+  cat.entries.forEach(function(entry, idx){
+    var p = L.composePrompt(cat, entry, idx, catIdx);
+    var q = L.analyzeQuality(p.body, p.negative, p.type, p.settings, p.bestPlatform);
+    PROMPTS.push({
+      id: PROMPTS.length+1, slug: L.slugify(p.title), title:p.title, description:p.description,
+      body:p.body, negative:p.negative, settings:p.settings, type:p.type,
+      categoryName:cat.name, categorySlug:cat.slug, hue:cat.hue,
+      bestPlatform:p.bestPlatform, compatible:p.compatible, tags:p.tags,
+      characterLock:p.characterLock, continuity:p.continuity,
+      quality:q, qualityScore:q.score,
+      status: q.score>=80 ? "ai_reviewed" : "needs_improvement",
+      creator:"PromptVerse Library", session:false
+    });
+  });
+});
+var PLATFORMS = L.PLATFORMS;
+var PACKS = L.PACKS.map(function(p,i){
+  var prompts = PROMPTS.filter(function(pr){return p.categorySlugs.indexOf(pr.categorySlug)>=0;});
+  return {id:i+1,name:p.name,slug:p.slug,description:p.description,hue:p.hue,
+    categorySlugs:p.categorySlugs,compatibility:p.compatibility,prompts:prompts,promptCount:prompts.length};
+});
+
+/* ---------- in-browser session state (resets on reload) ---------- */
+var state = {
+  favorites: {},        // promptId -> true
+  characters: [],       // character profiles
+  projects: [],         // scene-builder projects
+  generated: [],        // saved generated prompts
+  versions: {},         // promptId -> [{version, body, changes, qualityScore}]
+  menuOpen: false
+};
+var nextCharId = 1, nextProjectId = 1, nextGenId = 1;
+
+var toastTimer = null;
+function toast(msg){
+  var t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(function(){t.classList.remove("show");}, 3200);
+}
+function copyText(text){
+  function fallback(){
+    var ta=document.createElement("textarea"); ta.value=text;
+    ta.style.position="fixed"; ta.style.opacity="0"; document.body.appendChild(ta);
+    ta.select(); var ok=false;
+    try{ ok=document.execCommand("copy"); }catch(e){}
+    ta.remove(); return ok;
+  }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    return navigator.clipboard.writeText(text).then(function(){return true;}).catch(function(){return fallback();});
+  }
+  return Promise.resolve(fallback());
+}
+function downloadText(filename, text){
+  var blob = new Blob([text],{type:"text/plain;charset=utf-8"});
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a"); a.href=url; a.download=filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){URL.revokeObjectURL(url);}, 2000);
+}
+function navigate(to){ window.location.hash = to.charAt(0)==="#" ? to : "#"+to; }
+function parseRoute(){
+  var raw = window.location.hash.replace(/^#/,"") || "/";
+  var parts = raw.split("?");
+  return { parts:(parts[0]||"/").split("/").filter(Boolean), params:new URLSearchParams(parts[1]||"") };
+}
+
+/* ---------- shared components ---------- */
+var MOTIFS = {
+  "cinematic-hollywood":"clapperboard","luxury-cars":"car","luxury-lifestyle":"gem",
+  "ultra-realistic-photography":"camera","portrait-photography":"aperture","fashion-modeling":"shirt",
+  "3d-cartoon-characters":"cat","kids-animation":"blocks","anime-manga":"ghost",
+  "fantasy-worlds":"castle","nature-landscapes":"mountain","architecture-interior":"building-2",
+  "product-photography":"shopping-bag","food-photography":"utensils-crossed","logo-branding":"pen-tool",
+  "horror-dark-fantasy":"skull","wedding-couple":"heart-handshake","business-corporate":"briefcase",
+  "viral-social-media":"trending-up","historical-vintage":"landmark","cyberpunk-futuristic":"cpu",
+  "gaming-characters":"gamepad-2","animals-wildlife":"paw-print","inspirational-artwork":"sunrise",
+  "abstract-artistic":"shapes","cinematic-hollywood-video":"film","luxury-car-cinematics":"car",
+  "luxury-lifestyle-video":"gem","ai-commercials":"megaphone","3d-cartoon-animation":"cat",
+  "kids-nursery-rhymes":"baby","consistent-character-storytelling":"users","anime-videos":"ghost",
+  "fantasy-magical-videos":"castle","horror-thriller":"skull","nature-cinematics":"tree-pine",
+  "travel-videos":"plane","viral-social-media-videos":"trending-up","product-showcase-videos":"shopping-bag",
+  "fashion-videos":"shirt","wedding-romantic-videos":"heart-handshake","historical-storytelling":"landmark",
+  "action-adventure":"swords","business-marketing-videos":"briefcase","motivational-videos":"flame",
+  "music-video-visuals":"music","short-films":"clapperboard","talking-characters":"messages-square",
+  "food-cinematics":"utensils-crossed","sci-fi-futuristic-videos":"rocket"
+};
+function motifFor(slug){
+  if(slug && MOTIFS[slug]) return MOTIFS[slug];
+  if(!slug) return "sparkles";
+  if(slug.indexOf("car")>=0) return "car";
+  if(slug.indexOf("kids")>=0||slug.indexOf("nursery")>=0) return "baby";
+  if(slug.indexOf("food")>=0) return "utensils-crossed";
+  if(slug.indexOf("horror")>=0) return "skull";
+  if(slug.indexOf("anime")>=0) return "ghost";
+  if(slug.indexOf("nature")>=0) return "tree-pine";
+  if(slug.indexOf("fashion")>=0) return "shirt";
+  if(slug.indexOf("wedding")>=0) return "heart-handshake";
+  if(slug.indexOf("luxury")>=0) return "gem";
+  if(slug.indexOf("sci-fi")>=0||slug.indexOf("cyberpunk")>=0||slug.indexOf("futuristic")>=0) return "rocket";
+  return "palette";
+}
+var PREVIEW_SLUGS = {};
+Object.keys(MOTIFS).forEach(function(k){PREVIEW_SLUGS[k]=true;});
+function coverArt(hue, seed, type, cls, motif, large){
+  var slug = (motif && PREVIEW_SLUGS[motif]) ? motif : (seed && PREVIEW_SLUGS[seed] ? seed : "cinematic-hollywood");
+  var isVideo = type==="video"||type==="animation";
+  var n = 0; for(var i=0;i<seed.length;i++) n += seed.charCodeAt(i)*(i+1);
+  var isCategoryCover = seed===slug;
+  var variant = (!isCategoryCover && n%2===1) ? "-2" : "";
+  var positions = ["50% 22%","50% 50%","50% 78%","22% 38%","78% 38%","50% 64%"];
+  var pos = isCategoryCover ? "50% 42%" : positions[n%positions.length];
+  var cat = CAT_BY_SLUG[slug];
+  var label = cat ? cat.name : "AI prompt";
+  var alt = "Detailed sample preview of the "+label+" style"+(isVideo?", shown as a video poster frame":"")+" (illustrative, not a tested output)";
+  return '<div class="cover '+(cls||"")+(large?" large":"")+(isVideo?" cover-video":"")+(n%2?" alt-motion":"")+'" style="background:linear-gradient(160deg,hsl('+hue+' 65% 26%),hsl('+((hue+40)%360)+' 60% 12%))">'
+    + '<img class="sample-img" src="assets/previews/'+slug+variant+'.webp" alt="'+esc(alt)+'" loading="eager"'+(large?' fetchpriority="high"':"")+' style="object-position:'+pos+'" onerror="this.style.display=\'none\'" />'
+    + '<div class="cover-shade" aria-hidden="true"></div>'
+    + (isVideo?'<div class="preview-sheen" aria-hidden="true"></div>':"")
+    + (isVideo?'<span class="play-badge preview-play'+(large?" center":"")+'" aria-hidden="true">'+icon("play")+'</span>':"")
+    + '<span class="sample-label">Sample preview</span></div>';
+}
+function scoreRing(score, size){
+  size = size||44;
+  var color = score>=85?"#34d399":score>=80?"#22d3ee":score>=65?"#fbbf24":"#f87171";
+  var r=(size-6)/2, c=2*Math.PI*r;
+  return '<div class="score-ring" style="width:'+size+'px;height:'+size+'px" role="img" aria-label="Quality score '+score+' of 100">'
+    + '<svg width="'+size+'" height="'+size+'" style="transform:rotate(-90deg)">'
+    + '<circle cx="'+size/2+'" cy="'+size/2+'" r="'+r+'" fill="rgba(5,6,15,0.55)" stroke="rgba(255,255,255,0.14)" stroke-width="3.5"/>'
+    + '<circle cx="'+size/2+'" cy="'+size/2+'" r="'+r+'" fill="none" stroke="'+color+'" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="'+c+'" stroke-dashoffset="'+(c-(c*Math.min(100,score))/100)+'"/></svg>'
+    + '<span class="num" style="color:'+color+'">'+score+'</span></div>';
+}
+var STATUS_LABEL = {ai_reviewed:"AI Reviewed",tested:"Tested",verified:"Verified",unverified:"Unverified",needs_improvement:"Needs Improvement"};
+function statusBadge(status){
+  var cls = status==="verified"?"chip-free":status==="tested"?"chip-cyan":status==="ai_reviewed"?"chip-violet":(status==="needs_improvement")?"chip-amber":"";
+  var ic = status==="verified"?"badge-check":status==="tested"?"flask-conical":status==="ai_reviewed"?"shield-check":"triangle-alert";
+  return '<span class="chip '+cls+'">'+icon(ic)+esc(STATUS_LABEL[status]||status)+'</span>';
+}
+function favButton(id){
+  var on = !!state.favorites[id];
+  return '<button type="button" class="fav-btn'+(on?" on":"")+'" data-fav="'+id+'" aria-label="'+(on?"Remove from favorites":"Add to favorites")+'" aria-pressed="'+on+'">'+icon("heart")+'</button>';
+}
+function promptCard(p){
+  return '<article class="prompt-card glass card-hover fade-up" data-open-prompt="'+p.id+'" tabindex="0" role="link" aria-label="'+esc(p.title)+'">'
+    + '<div style="position:relative">'
+    + coverArt(p.hue, p.slug, p.type, "", p.categorySlug)
+    + '<span class="chip chip-free free-tag" style="position:absolute;left:10px;top:10px;background:rgba(0,0,0,.55)">Free</span>'
+    + '<span class="score-tag" style="position:absolute;right:10px;top:10px">'+scoreRing(p.qualityScore,42)+'</span></div>'
+    + '<div class="body"><div class="cat">'+esc(p.categoryName)+'</div>'
+    + '<h3>'+esc(p.title)+'</h3><p class="desc">'+esc(p.description)+'</p>'
+    + '<div class="chip-row" style="margin-top:auto;padding-top:4px">'
+    + '<span class="chip chip-violet">'+icon("zap")+esc(p.bestPlatform)+'</span>'
+    + statusBadge(p.status)
+    + '<span class="chip">'+p.compatible.length+' tools</span></div>'
+    + '<div class="actions"><button type="button" class="btn-primary" data-open-prompt="'+p.id+'" aria-label="View details for '+esc(p.title)+'">View Details</button>'
+    + favButton(p.id)+'</div></div></article>';
+}
+function packCard(pack){
+  return '<article class="prompt-card glass card-hover fade-up" data-open-pack="'+pack.slug+'" tabindex="0" role="link" aria-label="'+esc(pack.name)+'">'
+    + coverArt(pack.hue, pack.slug, "pack", "h-28", pack.categorySlugs[0])
+    + '<div class="body"><h3>'+esc(pack.name)+'</h3><p class="desc">'+esc(pack.description)+'</p>'
+    + '<div class="chip-row" style="margin-top:auto;padding-top:6px">'
+    + '<span class="chip">'+icon("layers")+pack.promptCount+' prompts</span>'
+    + '<span class="chip chip-free">Free</span></div></div></article>';
+}
+function categoryGrid(kind){
+  return '<div class="grid-cats">'+CATEGORIES.filter(function(c){return c.kind===kind;}).map(function(c){
+    return '<button type="button" class="cat-card glass card-hover" data-nav="/categories/'+c.slug+'" aria-label="'+esc(c.name)+' category, '+c.count+' prompts">'
+      + coverArt(c.hue, c.slug, kind, "h-24", c.slug)
+      + '<span class="meta"><span class="name">'+esc(c.name)+'</span><span class="count">'+c.count+' prompts</span></span></button>';
+  }).join("")+'</div>';
+}
+function sectionHead(titleHtml, sub, actionHtml){
+  return '<div class="section-head"><div><h2>'+titleHtml+'</h2>'+(sub?'<p>'+esc(sub)+'</p>':"")+'</div>'+(actionHtml||"")+'</div>';
+}
+function emptyState(title, sub, actionHtml){
+  return '<div class="empty glass"><h3>'+esc(title)+'</h3><p>'+esc(sub)+'</p>'+(actionHtml||"")+'</div>';
+}
+function copyBtn(text, label, cls){
+  return '<button type="button" class="btn-ghost '+(cls||"")+'" data-copy="'+esc(text)+'" aria-label="'+esc(label||"Copy")+' to clipboard">'+icon("copy")+'<span>'+esc(label||"Copy")+'</span></button>';
+}
+function platformOptions(kind, selected, includeAll){
+  var groups = [["image","Image AI"],["video","Video AI"],["text","Text AI"]];
+  var html = includeAll ? '<option value="">Choose Your AI Tool</option>' : "";
+  groups.forEach(function(g){
+    if(kind && kind!=="all" && kind!==g[0]) return;
+    var opts = PLATFORMS.filter(function(p){return p.kind===g[0];}).map(function(p){
+      return '<option value="'+esc(p.name)+'"'+(p.name===selected?" selected":"")+'>'+esc(p.name)+'</option>';
+    }).join("");
+    html += (kind==="all"||!kind) ? '<optgroup label="'+g[1]+'">'+opts+'</optgroup>' : opts;
+  });
+  return html;
+}
+function qualityView(q, type, platform){
+  var rows = [["Character consistency",q.breakdown.character,20],["Scene continuity",q.breakdown.continuity,20],
+    ["Prompt clarity",q.breakdown.clarity,15],["Visual accuracy",q.breakdown.visual,15],
+    ["AI platform compatibility",q.breakdown.compatibility,15],["Technical settings",q.breakdown.technical,10],
+    ["Negative prompt quality",q.breakdown.negative,5]];
+  var label = q.score>=80 ? "AI Reviewed" : "Needs Improvement";
+  return '<div class="quality-head">'+scoreRing(q.score,72)
+    + '<div><h3 style="font-size:18px;font-weight:800">Quality score '+q.score+'/100</h3>'
+    + '<p style="font-size:13px;color:var(--dim);line-height:1.6;margin-top:4px">Label: <b style="color:var(--text)">'+label+'</b>. '
+    + 'The score is a heuristic based on observable prompt structure — character consistency 20, scene continuity 20, clarity 15, visual accuracy 15, platform compatibility 15, technical settings 10, negative prompt 5. '
+    + 'It is not a guarantee of AI output quality, and it never by itself earns a Tested or Verified label.</p></div></div>'
+    + '<div class="breakdown">'+rows.map(function(r){
+        return '<div class="row"><div class="lab"><span>'+r[0]+'</span><span>'+r[1]+'/'+r[2]+'</span></div>'
+          + '<div class="bar"><i style="width:'+Math.round(r[1]/r[2]*100)+'%"></i></div></div>';
+      }).join("")+'</div>'
+    + '<h3 style="font-size:15px;font-weight:800;margin-bottom:10px">18-point checklist</h3>'
+    + '<div class="checks">'+q.checks.map(function(c){
+        return '<div class="check '+(c.pass?"pass":"fail")+'">'+icon(c.pass?"check":"triangle-alert")
+          + '<span><b>'+esc(c.label)+'</b><span class="note">'+esc(c.note)+'</span></span></div>';
+      }).join("")+'</div>'
+    + (q.issues.length?'<h3 style="font-size:15px;font-weight:800;margin:18px 0 8px">Detected issues</h3><ul class="issue-list">'
+        +q.issues.map(function(i){return '<li>'+esc(i)+'</li>';}).join("")+'</ul>':"")
+    + (q.fixes.length?'<h3 style="font-size:15px;font-weight:800;margin:18px 0 8px">Suggested fixes</h3><ul class="issue-list">'
+        +q.fixes.map(function(i){return '<li>'+esc(i)+'</li>';}).join("")+'</ul>':"");
+}
+function engineNote(){
+  return '<div class="engine-note">'+icon("sparkles")+'<span>Template-based generator: structured templates with error-prevention, identity and continuity locks — no live AI model is connected on this public page, and results say so honestly.</span></div>';
+}
+
+/* ---------- header & footer ---------- */
+var NAV = [["Explore","/explore"],["Image","/image-prompts"],["Video","/video-prompts"],
+  ["Generator","/generator"],["Scene Builder","/cinematic-scene-builder"],
+  ["Quality","/prompt-quality-checker"],["AI Tools","/ai-tools"],
+  ["Marketplace","/marketplace"],["Packs","/prompt-packs"],["Free","/pricing"]];
+function renderHeader(route){
+  var path = "/"+route.parts.join("/");
+  var favCount = Object.keys(state.favorites).length;
+  var menuLinks = NAV.concat([["Animation","/animation-prompts"],["Characters","/characters"],
+    ["My Library","/library"],["About","/about"],["FAQ","/faq"],["Contact","/contact"]]);
+  $("#site-header").innerHTML =
+    '<div class="wrap header-in">'
+    + '<button type="button" class="logo" data-nav="/" aria-label="PromptVerse AI home">'
+    + '<span class="logo-mark">'+icon("sparkles")+'</span>'
+    + '<span><span class="logo-name">PromptVerse <span class="grad-text">AI</span></span>'
+    + '<span class="logo-tag">The Universe of Powerful AI Prompts</span></span></button>'
+    + '<nav class="main" aria-label="Main navigation">'
+    + NAV.map(function(n){return '<button type="button" data-nav="'+n[1]+'" class="'+(path===n[1]?"active":"")+'">'+n[0]+'</button>';}).join("")
+    + '</nav>'
+    + '<form class="header-search" id="header-search" role="search"><div class="search-box">'+icon("search")
+    + '<input class="field" id="header-q" aria-label="Search prompts" placeholder="Search prompts…" /></div></form>'
+    + '<button type="button" class="icon-btn" data-nav="/library" aria-label="My library and favorites" style="margin-left:auto">'+icon("heart")
+    + (favCount?'<span class="fav-badge">'+favCount+'</span>':"")+'</button>'
+    + '<button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="'+(state.menuOpen?"Close menu":"Open menu")+'" aria-expanded="'+state.menuOpen+'">'+icon(state.menuOpen?"x":"menu")+'</button>'
+    + '</div>'
+    + (state.menuOpen
+      ? '<div class="mobile-menu"><form id="mobile-search" role="search" style="margin-bottom:12px"><div class="search-box">'+icon("search")
+        + '<input class="field" id="mobile-q" aria-label="Search prompts" placeholder="Search prompts…" style="padding-left:38px" /></div></form>'
+        + '<nav aria-label="Mobile navigation">'
+        + menuLinks.map(function(n){return '<button type="button" data-nav="'+n[1]+'">'+n[0]+'</button>';}).join("")
+        + '</nav></div>'
+      : "");
+  var hs = $("#header-search");
+  if(hs) hs.addEventListener("submit", function(e){e.preventDefault(); navigate("/explore?q="+encodeURIComponent($("#header-q").value));});
+  var ms = $("#mobile-search");
+  if(ms) ms.addEventListener("submit", function(e){e.preventDefault(); state.menuOpen=false; navigate("/explore?q="+encodeURIComponent($("#mobile-q").value));});
+  var mb = $("#menu-btn");
+  if(mb) mb.addEventListener("click", function(){ state.menuOpen=!state.menuOpen; renderHeader(parseRoute()); });
+}
+function renderFooter(){
+  var cols = [
+    ["Library",[["Explore Prompts","/explore"],["Image Prompts","/image-prompts"],["Video Prompts","/video-prompts"],["Animation Prompts","/animation-prompts"],["Prompt Packs","/prompt-packs"]]],
+    ["Create",[["AI Prompt Generator","/generator"],["Image Generator","/generator/image"],["Video Generator","/generator/video"],["Cinematic Scene Builder","/cinematic-scene-builder"],["Characters","/characters"]]],
+    ["Quality",[["Prompt Quality Checker","/prompt-quality-checker"],["AI Tools Compatibility","/ai-tools"],["Marketplace","/marketplace"],["Everything Free","/pricing"]]],
+    ["Company",[["About","/about"],["Contact","/contact"],["FAQ","/faq"],["Terms of Service","/terms"],["Privacy Policy","/privacy"]]]
+  ];
+  $("#site-footer").innerHTML =
+    '<div class="wrap footer-grid"><div class="footer-brand">'
+    + '<p style="display:flex;align-items:center;gap:8px;font-size:18px;font-weight:800;margin:0">'
+    + '<span class="logo-mark" style="height:32px;width:32px;border-radius:10px">'+icon("sparkles")+'</span>'
+    + 'PromptVerse <span class="grad-text">AI</span></p>'
+    + '<p>The Universe of Powerful AI Prompts. Create anything. Prompt everything — with character consistency, scene continuity and honest quality labels.</p></div>'
+    + cols.map(function(col){
+        return '<nav aria-label="'+col[0]+'"><h3>'+col[0]+'</h3><ul>'
+          + col[1].map(function(l){return '<li><button type="button" data-nav="'+l[1]+'">'+l[0]+'</button></li>';}).join("")
+          + '</ul></nav>';
+      }).join("")
+    + '</div><div class="footer-note">Everything on PromptVerse is free — every prompt, pack and generator, with no premium tier or checkout. '
+    + 'Quality scores are heuristics, not guarantees. Tested and Verified labels are only earned through recorded real tests. '
+    + 'Favorites, characters and projects on this public page live in your browser session only and reset when you reload.</div>';
+}
+
+
+/* ---------- FAQ ---------- */
+var FAQ_ITEMS = [
+  ["How does character consistency work?","Every character prompt carries an Identity Lock: face shape, hairstyle, eye color, clothing, accessories and explicit do-not-change rules, repeated verbatim in every scene. Save reusable character profiles under Characters and reuse their reference block; where your AI tool supports character reference or image-to-video, use it — text alone cannot guarantee identity on every model, and we say so on the prompt."],
+  ["What do Native, Adaptable and Limited mean?","Native: the prompt is written in that platform's actual format. Adaptable: it works after applying the platform-optimized version we generate for that tool. Limited: some instructions may be simplified by that tool. Unverified: compatibility has not been checked. We never claim verification we have not done."],
+  ["What do AI Reviewed, Tested and Verified mean?","AI Reviewed: the prompt passed our structured 18-point analysis. Tested: someone actually ran it on an AI platform and recorded the platform, model, date and observed errors. Verified: tested and approved through human review. Starter prompts begin as AI Reviewed — never Tested or Verified without a real test record."],
+  ["Is the quality score a guarantee?","No. It is a transparent heuristic: character consistency 20, scene continuity 20, clarity 15, visual accuracy 15, platform compatibility 15, technical settings 10, negative prompt 5. Scores below 80 are flagged for improvement before you spend generation credits."],
+  ["Are the generators real AI?","On this public page the generators are template-based and labeled as such: structured templates that assemble subject, camera, lighting, identity locks, continuity rules and error-prevention clauses, then score the result. No live AI model is connected here, so nothing pretends to be one."],
+  ["Is everything really free?","Yes — for now every prompt, prompt pack, generator, the Cinematic Scene Builder and the Quality Checker are completely free. There is no premium tier, no plans, no checkout and no account needed. Favorites, characters and projects you create here stay in your browser session and reset on reload."],
+  ["What is a sample preview?","The artwork on category and prompt cards is an illustrative sample preview showing the kind of picture or video that style of prompt produces. It is not a tested output of the exact prompt, and it is labeled “Sample preview” so nobody is misled."]
+];
+function faqList(items, openIdx){
+  return '<div>'+items.map(function(item,i){
+    var open = i===openIdx;
+    return '<div class="faq-item glass'+(open?" open":"")+'">'
+      + '<button type="button" data-faq="'+i+'" aria-expanded="'+open+'">'+esc(item[0])+icon("chevron-down")+'</button>'
+      + (open?'<p class="a">'+esc(item[1])+'</p>':"")+'</div>';
+  }).join("")+'</div>';
+}
+function bindFaq(root, items){
+  var open = 0;
+  function paint(){ root.innerHTML = faqList(items, open); bind(); }
+  function bind(){
+    $all("[data-faq]",root).forEach(function(b){
+      b.addEventListener("click",function(){ var i=+b.getAttribute("data-faq"); open = open===i?-1:i; paint(); });
+    });
+  }
+  paint();
+}
+
+/* ---------- Home ---------- */
+function viewHome(){
+  var byQuality = PROMPTS.slice().sort(function(a,b){return b.qualityScore-a.qualityScore || a.id-b.id;});
+  var featured = byQuality.slice(0,8);
+  var marketplace = byQuality.slice(8,12);
+  var toolGroups = [["image","Image AI tools"],["video","Video AI tools"],["text","Text AI tools"]];
+  return '<section class="hero"><img class="bg" src="assets/img1.webp" alt="A creator standing before a glowing violet cosmic portal of swirling light" />'
+    + '<div class="hero-scrim"></div><div class="wrap hero-in">'
+    + '<span class="chip chip-free" style="padding:7px 14px;font-size:13px;white-space:normal;text-align:center;line-height:1.45">Everything is free — no premium, no plans, no checkout</span>'
+    + '<h1>Create Anything.<br /><span class="grad-text">Prompt Everything.</span></h1>'
+    + '<p class="sub">Discover, create, optimize, and explore powerful AI prompts for images, videos, animation, storytelling, and creative projects.</p>'
+    + '<form class="hero-search glass-strong" id="hero-search" role="search">'
+    + '<div class="search-box">'+icon("search")+'<input id="hero-q" aria-label="Search prompts" placeholder="Search 300 prompts — try “luxury car” or “nursery rhyme”" /></div>'
+    + '<select id="hero-tool" aria-label="Choose your AI tool">'+platformOptions("all","",true)+'</select>'
+    + '<button type="submit" class="btn-primary btn-pill" aria-label="Search">Search</button></form>'
+    + '<div class="hero-cta">'
+    + '<button type="button" class="btn-ghost" data-nav="/explore" aria-label="Explore prompts">Explore Prompts</button>'
+    + '<button type="button" class="btn-ghost" data-nav="/generator" aria-label="Generate a prompt">'+icon("wand-sparkles")+'Generate Prompt</button></div>'
+    + '<div class="hero-stats">'
+    + [[PROMPTS.length,"Starter prompts"],[CATEGORIES.length,"Categories"],[PLATFORMS.length,"AI platforms"],[PACKS.length,"Prompt packs"]]
+      .map(function(s){return '<div class="stat glass"><div class="n">'+s[0]+'</div><div class="l">'+s[1]+'</div></div>';}).join("")
+    + '</div></div></section>'
+    + '<main class="wrap" style="padding-top:56px">'
+    + '<section class="block">'+sectionHead('Featured <span class="grad-text">Prompts</span>',
+        "Highest heuristic quality scores across the library — every one structured for character consistency and error prevention.",
+        '<button type="button" class="view-all" data-nav="/explore?sort=quality" aria-label="See all prompts by quality">View all</button>')
+    + '<div class="grid-cards">'+featured.map(promptCard).join("")+'</div></section>'
+    + '<section class="block">'+sectionHead("Image Prompt Categories","150 image prompts across 25 categories. Each card carries a labeled sample preview illustrating the category style — not a tested output.")
+    + categoryGrid("image")+'</section>'
+    + '<section class="block">'+sectionHead("Video Prompt Categories","150 video and animation prompts across 25 categories, each with continuity locks and sound design. Animated sample previews illustrate each category style — labeled, never claimed as tested output.")
+    + categoryGrid("video")+'</section>'
+    + '<section class="block"><div class="panel glass">'
+    + sectionHead('AI Compatibility <span class="grad-text">Explorer</span>',
+        "Every prompt declares its compatible tools, best platform and honest status — Native, Adaptable, Limited or Unverified — with a genuinely restructured optimized version per tool.")
+    + toolGroups.map(function(g){
+        return '<div class="tool-group"><h3>'+g[1]+'</h3><div class="chip-row">'
+          + PLATFORMS.filter(function(p){return p.kind===g[0];}).map(function(p){
+              return '<button type="button" class="chip tool-chip" data-nav="/ai-tools/'+p.slug+'" aria-label="'+esc(p.name)+' compatibility page">'
+                + esc(p.name)+' <span class="tier">('+p.tier+')</span></button>';
+            }).join("")+'</div></div>';
+      }).join("")
+    + '</div></section>'
+    + '<section class="block"><div class="feature-grid">'
+    + [["gauge","Prompt Quality Checker","18-point structural analysis with a transparent heuristic score, detected issues and concrete fixes — before you spend credits.","/prompt-quality-checker","Check a prompt"],
+       ["film","Cinematic Scene Builder","Turn a story idea into connected scenes with a locked character identity, opening and ending frames, camera moves and sound design.","/cinematic-scene-builder","Build scenes"],
+       ["wand-sparkles","AI Prompt Generator","Image, video and universal template-based generators, adapted to your tool's real format with negative prompts and settings — clearly labeled, no live AI claimed.","/generator","Generate now"]]
+      .map(function(f){
+        return '<article class="feature glass card-hover"><span class="ficon">'+icon(f[0])+'</span>'
+          + '<h3>'+f[1]+'</h3><p>'+f[2]+'</p>'
+          + '<button type="button" data-nav="'+f[3]+'" aria-label="'+f[4]+'">'+f[4]+'</button></article>';
+      }).join("")
+    + '</div></section>'
+    + '<section class="block">'+sectionHead('Free Prompt <span class="grad-text">Packs</span>',
+        "Curated collections where every prompt individually passes the quality system — all of them free.",
+        '<button type="button" class="view-all" data-nav="/prompt-packs" aria-label="See all prompt packs">All packs</button>')
+    + '<div class="grid-packs">'+PACKS.slice(0,5).map(packCard).join("")+'</div></section>'
+    + '<section class="block">'+sectionHead('Marketplace <span class="grad-text">Highlights</span>',
+        "Free prompts with honest labels — no fabricated reviews, ratings or purchase counts.",
+        '<button type="button" class="view-all" data-nav="/marketplace" aria-label="Open marketplace">Open marketplace</button>')
+    + '<div class="grid-cards">'+marketplace.map(promptCard).join("")+'</div></section>'
+    + '<section class="block">'+sectionHead("How It Works")
+    + '<ol class="steps">'
+    + [["1","Choose your AI tool","Filter the library by Midjourney, FLUX, Kling, Veo and 16 more platforms with honest compatibility statuses."],
+       ["2","Pick or generate","Copy a quality-checked prompt, or generate a fresh one from structured inputs with the template engine."],
+       ["3","Lock identity & continuity","Attach a saved character profile; scene prompts repeat the identity lock and connect opening to ending frames."],
+       ["4","Check, improve, create","Run the quality checker, apply one-click improvements, then paste the platform-optimized version into your tool."]]
+      .map(function(s){return '<li class="glass"><span class="n">'+s[0]+'</span><h3>'+s[1]+'</h3><p>'+s[2]+'</p></li>';}).join("")
+    + '</ol></section>'
+    + '<section class="block"><div class="faq-grid"><div>'
+    + sectionHead("Frequently Asked Questions","Honest answers about consistency, labels, scores and what runs on this public page.")
+    + '<button type="button" class="view-all" data-nav="/faq" aria-label="All frequently asked questions">All FAQs</button></div>'
+    + '<div id="home-faq"></div></div></section>'
+    + '</main>';
+}
+function bindHome(){
+  var form = $("#hero-search");
+  if(form) form.addEventListener("submit",function(e){
+    e.preventDefault();
+    var q=$("#hero-q").value.trim(), tool=$("#hero-tool").value;
+    var params=new URLSearchParams();
+    if(q) params.set("q",q);
+    if(tool) params.set("platform",tool);
+    navigate("/explore?"+params.toString());
+  });
+  var faqRoot = $("#home-faq");
+  if(faqRoot) bindFaq(faqRoot, FAQ_ITEMS.slice(0,4));
+}
+
+/* ---------- Explore / category / type listings ---------- */
+function filterPrompts(f){
+  var list = PROMPTS.filter(function(p){
+    if(f.type!=="all" && p.type!==f.type) return false;
+    if(f.categorySlug && p.categorySlug!==f.categorySlug) return false;
+    if(f.platform || f.compatStatus!=="all"){
+      var ok = p.compatible.some(function(c){
+        return (!f.platform || c.platform===f.platform) && (f.compatStatus==="all" || c.status===f.compatStatus);
+      });
+      if(!ok) return false;
+    }
+    if(f.status!=="all" && p.status!==f.status) return false;
+    if(f.query){
+      var hay = [p.title,p.description,p.body,p.categoryName,p.bestPlatform,p.tags.join(" ")].join(" ").toLowerCase();
+      if(hay.indexOf(f.query.toLowerCase())<0) return false;
+    }
+    return true;
+  });
+  if(f.sort==="az") list.sort(function(a,b){return a.title.localeCompare(b.title);});
+  else if(f.sort==="quality") list.sort(function(a,b){return b.qualityScore-a.qualityScore || a.id-b.id;});
+  else list.sort(function(a,b){return b.id-a.id;});
+  return list;
+}
+function viewExplore(route, preset){
+  preset = preset||{};
+  var category = preset.categorySlug ? CAT_BY_SLUG[preset.categorySlug] : null;
+  var head;
+  if(category){
+    head = '<div class="cat-banner glass">'+coverArt(category.hue, category.slug, category.kind, "", category.slug, true)
+      + '<div class="title-box"><h1>'+esc(category.name)+'</h1>'
+      + '<p class="note">'+category.count+' free '+(category.kind==="video"?"video":"image")+' prompts. The banner above is an illustrative sample preview of this category style — the kind of '
+      + (category.kind==="video"?"video":"picture")+' these prompts produce — illustrative, not a tested output.</p></div></div>';
+  } else {
+    head = '<div class="page-head"><h1>'+esc(preset.title||"Explore Prompts")+'</h1><p>'+esc(preset.sub||"")+'</p></div>';
+  }
+  var related = category ? CATEGORIES.filter(function(c){return c.kind===category.kind && c.slug!==category.slug;}).slice(0,5) : [];
+  return '<main class="wrap page">'+head
+    + '<div class="filter-bar">'
+    + '<div class="search-box">'+icon("search")+'<input class="field" id="f-query" aria-label="Search by title, keyword, category or style" placeholder="Search title, keyword, category, style…" value="'+esc(route.params.get("q")||"")+'" /></div>'
+    + '<select class="field" id="f-platform" aria-label="Choose your AI tool">'+platformOptions("all", route.params.get("platform")||"", true)+'</select>'
+    + '<select class="field" id="f-sort" aria-label="Sort prompts">'
+    + '<option value="newest">Newest</option><option value="quality">Highest Quality Score</option><option value="az">A–Z</option></select>'
+    + '<button type="button" class="btn-ghost" id="f-toggle" aria-expanded="false">'+icon("sliders-horizontal")+'Filters</button></div>'
+    + '<div class="filter-more" id="f-more" hidden>'
+    + '<select class="field" id="f-type" aria-label="Prompt type"><option value="all">All types</option><option value="image">Image</option><option value="video">Video</option><option value="animation">Animation</option></select>'
+    + '<select class="field" id="f-category" aria-label="Category"><option value="">All categories</option>'
+    + CATEGORIES.map(function(c){return '<option value="'+c.slug+'">'+esc(c.name)+' ('+c.kind+')</option>';}).join("")+'</select>'
+    + '<select class="field" id="f-compat" aria-label="Compatibility status"><option value="all">Any compatibility</option><option>Native</option><option>Adaptable</option><option>Limited</option><option>Unverified</option></select>'
+    + '<select class="field" id="f-status" aria-label="Quality label"><option value="all">Any quality label</option><option value="ai_reviewed">AI Reviewed</option><option value="tested">Tested</option><option value="verified">Verified</option><option value="unverified">Unverified</option><option value="needs_improvement">Needs Improvement</option></select>'
+    + '<button type="button" class="btn-ghost" id="f-clear">Clear filters</button></div>'
+    + '<p class="result-count" id="f-count" role="status"></p>'
+    + '<div id="f-results"></div>'
+    + (related.length
+      ? '<section class="block" style="margin-top:64px">'+sectionHead("Related Categories")
+        + '<div class="grid-cats">'+related.map(function(c){
+            return '<button type="button" class="cat-card glass card-hover" data-nav="/categories/'+c.slug+'" aria-label="'+esc(c.name)+' category">'
+              + coverArt(c.hue,c.slug,c.kind,"h-24",c.slug)
+              + '<span class="meta"><span class="name">'+esc(c.name)+'</span><span class="count">'+c.count+' prompts</span></span></button>';
+          }).join("")+'</div></section>'
+      : "")
+    + '</main>';
+}
+function bindExplore(route, preset){
+  preset = preset||{};
+  var f = {
+    query: route.params.get("q")||"", type: preset.type||"all",
+    categorySlug: preset.categorySlug||"", platform: route.params.get("platform")||"",
+    compatStatus:"all", status:"all", sort: route.params.get("sort")||"newest", limit:24
+  };
+  var sortEl=$("#f-sort"); if(sortEl) sortEl.value = ["newest","quality","az"].indexOf(f.sort)>=0?f.sort:"newest";
+  var typeEl=$("#f-type"); if(typeEl) typeEl.value=f.type;
+  var catEl=$("#f-category"); if(catEl) catEl.value=f.categorySlug;
+  function paint(){
+    var list = filterPrompts(f);
+    $("#f-count").textContent = list.length+" free prompt"+(list.length===1?"":"s")+" found";
+    var box = $("#f-results");
+    if(!list.length){
+      box.innerHTML = emptyState("No prompts match those filters",
+        "Try a different AI tool, category or search term — or generate a fresh prompt instead.",
+        '<button type="button" class="btn-primary" data-nav="/generator">Generate a Prompt</button>');
+      return;
+    }
+    box.innerHTML = '<div class="grid-cards">'+list.slice(0,f.limit).map(promptCard).join("")+'</div>'
+      + (list.length>f.limit
+        ? '<div class="load-more"><button type="button" class="btn-ghost" id="f-more-btn" style="border-radius:999px;padding:12px 24px">Load more ('+(list.length-f.limit)+' remaining)</button></div>'
+        : "");
+    var more=$("#f-more-btn");
+    if(more) more.addEventListener("click",function(){f.limit+=24;paint();});
+  }
+  function on(id, key, isText){
+    var el=$(id); if(!el) return;
+    el.addEventListener(isText?"input":"change",function(){ f[key]=el.value; f.limit=24; paint(); });
+  }
+  on("#f-query","query",true); on("#f-platform","platform"); on("#f-sort","sort");
+  on("#f-type","type"); on("#f-category","categorySlug"); on("#f-compat","compatStatus"); on("#f-status","status");
+  var toggle=$("#f-toggle");
+  if(toggle) toggle.addEventListener("click",function(){
+    var more=$("#f-more"); var open=more.hidden; more.hidden=!open;
+    toggle.setAttribute("aria-expanded",String(open));
+  });
+  var clear=$("#f-clear");
+  if(clear) clear.addEventListener("click",function(){
+    f.query=""; f.type=preset.type||"all"; f.categorySlug=preset.categorySlug||"";
+    f.platform=""; f.compatStatus="all"; f.status="all"; f.limit=24;
+    $("#f-query").value=""; $("#f-platform").value=""; $("#f-type").value=f.type;
+    $("#f-category").value=f.categorySlug; $("#f-compat").value="all"; $("#f-status").value="all";
+    paint();
+  });
+  paint();
+}
+
+/* ---------- Prompt detail ---------- */
+function improvePanelHtml(idPrefix){
+  return '<div id="'+idPrefix+'-improve"></div>';
+}
+function bindImprove(root, getInput, onApply){
+  root.innerHTML = '<div class="prompt-block glass"><div class="head"><h3>Improve Prompt</h3>'
+    + '<button type="button" class="btn-primary" id="imp-run" style="padding:9px 16px;font-size:13px">'+icon("wand-sparkles")+'Improve Prompt</button></div>'
+    + '<p style="font-size:13px;line-height:1.65;color:var(--dim)">Template-based improvement engine: detects vague wording, missing camera/lighting, weak identity and continuity locks, and adds the missing structure while preserving your idea. No live AI model is connected on this page.</p>'
+    + '<div id="imp-out"></div></div>';
+  $("#imp-run",root).addEventListener("click",function(){
+    var input = getInput();
+    var before = L.analyzeQuality(input.body, input.negative, input.type, "", input.platform);
+    var res = L.templateImprove(input.body, input.negative, input.type, input.platform);
+    var after = L.analyzeQuality(res.improved, res.negative, input.type, "", input.platform);
+    var opt = L.optimizeForPlatform(res.improved, res.negative, input.platform, input.type);
+    $("#imp-out",root).innerHTML =
+      '<div class="chip-row" style="margin:16px 0">'
+      + '<span class="chip">Before: '+before.score+'/100</span>'
+      + '<span class="chip chip-free">After: '+after.score+'/100</span>'
+      + '<span class="chip chip-violet">'+esc(input.platform)+' optimized</span></div>'
+      + (before.issues.length?'<h4 style="font-size:14px;font-weight:800;margin-bottom:6px">Detected issues</h4><ul class="issue-list" style="margin-bottom:14px">'
+          +before.issues.map(function(i){return '<li>'+esc(i)+'</li>';}).join("")+'</ul>':"")
+      + '<div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>Original Prompt</h3>'+copyBtn(input.body,"Copy Original")+'</div>'
+      + '<p class="prompt-mono">'+esc(input.body)+'</p></div>'
+      + '<div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>Improved Prompt</h3>'+copyBtn(res.improved,"Copy Improved")+'</div>'
+      + '<p class="prompt-mono">'+esc(res.improved)+'</p></div>'
+      + '<div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>'+esc(input.platform)+' Version</h3>'+copyBtn(opt.prompt,"Copy "+input.platform)+'</div>'
+      + '<p class="prompt-mono">'+esc(opt.prompt)+'</p>'
+      + '<p style="font-size:12.5px;color:var(--dim);margin-top:10px;line-height:1.6">'+esc(opt.notes)+'</p></div>'
+      + (onApply?'<div class="action-row"><button type="button" class="btn-primary" id="imp-apply">Apply as New Version</button></div>':"");
+    if(onApply){
+      $("#imp-apply",root).addEventListener("click",function(){
+        onApply(res.improved, res.negative, after.score);
+      });
+    }
+  });
+}
+function viewPromptDetail(id){
+  var p = PROMPTS.filter(function(x){return x.id===id;})[0];
+  if(!p) return '<main class="wrap page">'+emptyState("Prompt not found","This prompt does not exist in the free library.",
+    '<button type="button" class="btn-primary" data-nav="/explore">Explore Prompts</button>')+'</main>';
+  var related = PROMPTS.filter(function(x){return x.categorySlug===p.categorySlug && x.id!==p.id;})
+    .sort(function(a,b){return b.qualityScore-a.qualityScore;}).slice(0,4);
+  var versions = state.versions[p.id]||[];
+  return '<main class="wrap page detail">'
+    + '<button type="button" class="back-link" data-nav="/categories/'+p.categorySlug+'">← '+esc(p.categoryName)+'</button>'
+    + '<div class="detail-grid"><div>'
+    + '<div class="detail-cover glass">'+coverArt(p.hue,p.slug,p.type,"",p.categorySlug,true)+'</div>'
+    + '<p style="font-size:12px;color:var(--dim);margin-top:10px">Sample preview above is illustrative of this '+(p.type==="image"?"image":"video")+' style — not a tested output of this exact prompt.</p>'
+    + '<h1>'+esc(p.title)+'</h1><p class="desc">'+esc(p.description)+'</p>'
+    + '<div class="chip-row" style="margin-top:16px"><span class="chip chip-free">Free</span>'
+    + statusBadge(p.status)
+    + '<span class="chip chip-violet">'+icon("zap")+'Best: '+esc(p.bestPlatform)+'</span>'
+    + '<span class="chip" style="text-transform:capitalize">'+esc(p.type)+'</span>'
+    + (p.session?'<span class="chip chip-amber">Submitted this session — pending review</span>':"")
+    + '</div>'
+    + '<div class="tabs" role="tablist">'
+    + [["prompt","Prompt"],["optimized","Platform Versions"],["quality","Quality"],["improve","Improve"],["history","History ("+versions.length+")"]]
+      .map(function(t,i){return '<button type="button" role="tab" data-tab="'+t[0]+'" aria-selected="'+(i===0)+'" class="'+(i===0?"active":"")+'">'+t[1]+'</button>';}).join("")
+    + '</div><div id="detail-tab"></div>'
+    + '</div><aside>'
+    + '<div class="side-card glass"><h3>Compatibility</h3>'
+    + p.compatible.map(function(c){
+        var plat = PLATFORMS.filter(function(x){return x.name===c.platform;})[0];
+        return '<div class="compat-item"><div class="grow">'
+          + '<button type="button" class="name" '+(plat?'data-nav="/ai-tools/'+plat.slug+'"':"")+'>'+esc(c.platform)+'</button>'
+          + '<p class="notes">'+esc(c.notes)+'</p></div>'
+          + '<span class="chip '+(c.status==="Native"?"chip-free":c.status==="Adaptable"?"chip-cyan":c.status==="Limited"?"chip-amber":"")+'">'+esc(c.status)+'</span></div>';
+      }).join("")
+    + '<p style="font-size:12px;color:var(--dim);line-height:1.6;margin-top:12px">Native: written in the tool\'s format. Adaptable: use the optimized version. Limited: some detail may simplify. Unverified: not checked.</p></div>'
+    + '<div class="side-card glass"><h3>Quality</h3><div style="display:flex;align-items:center;gap:14px">'
+    + scoreRing(p.qualityScore,64)
+    + '<p style="font-size:13px;line-height:1.6;color:var(--dim)">Heuristic score from the 18-point structural analysis. Not a guarantee, and never a Tested or Verified label by itself.</p></div></div>'
+    + '<div class="side-card glass"><h3>Tags</h3><div class="tag-row">'
+    + p.tags.map(function(t){return '<span class="chip">'+esc(t)+'</span>';}).join("")+'</div>'
+    + '<div class="action-row">'+favButton(p.id)
+    + '<button type="button" class="btn-ghost" id="detail-download">'+icon("download")+'Download .txt</button></div>'
+    + '<p style="font-size:12px;color:var(--dim);margin-top:10px;line-height:1.6">Favorites live in this browser session and reset on reload.</p></div>'
+    + '</aside></div>'
+    + '<section class="block" style="margin-top:64px">'+sectionHead("Related Prompts")
+    + '<div class="grid-cards">'+related.map(promptCard).join("")+'</div></section>'
+    + '</main>';
+}
+function bindPromptDetail(id){
+  var p = PROMPTS.filter(function(x){return x.id===id;})[0];
+  if(!p) return;
+  var tabRoot = $("#detail-tab");
+  function paintPrompt(){
+    tabRoot.innerHTML =
+      '<div class="prompt-block glass"><div class="head"><h3>Full Prompt</h3>'+copyBtn(p.body,"Copy Prompt")+'</div>'
+      + '<p class="prompt-mono">'+esc(p.body)+'</p></div>'
+      + (p.negative?'<div class="prompt-block glass"><div class="head"><h3>Negative Prompt</h3>'+copyBtn(p.negative,"Copy")+'</div>'
+        + '<p class="prompt-mono">'+esc(p.negative)+'</p></div>':"")
+      + (p.settings?'<div class="prompt-block glass"><div class="head"><h3>Recommended Settings</h3>'+copyBtn(p.settings,"Copy")+'</div>'
+        + '<p style="font-size:13.5px;line-height:1.7;color:var(--dim)">'+esc(p.settings)+'</p></div>':"")
+      + (p.characterLock?'<div class="prompt-block glass"><div class="head"><h3>Character Identity Lock</h3>'+copyBtn(p.characterLock,"Copy")+'</div>'
+        + '<p style="font-size:13.5px;line-height:1.7;color:var(--dim)">'+esc(p.characterLock)+'</p>'
+        + '<ul class="rules" style="margin-top:10px">'+L.CHARACTER_RULES.map(function(r){return '<li>'+esc(r)+'</li>';}).join("")+'</ul></div>':"")
+      + (p.continuity?'<div class="prompt-block glass"><div class="head"><h3>Scene Continuity Lock</h3>'+copyBtn(p.continuity,"Copy")+'</div>'
+        + '<p style="font-size:13.5px;line-height:1.7;color:var(--dim)">'+esc(p.continuity)+'</p>'
+        + '<ul class="rules" style="margin-top:10px">'+L.CONTINUITY_RULES.map(function(r){return '<li>'+esc(r)+'</li>';}).join("")+'</ul></div>':"");
+  }
+  function paintOptimized(){
+    var opts = p.compatible.map(function(c){
+      var o = L.optimizeForPlatform(p.body,p.negative,c.platform,p.type);
+      o.status=c.status; return o;
+    });
+    var active = opts[0];
+    function draw(){
+      tabRoot.innerHTML = '<div class="prompt-block glass"><h3>Platform-Optimized Versions</h3>'
+        + '<p style="font-size:13px;color:var(--dim);line-height:1.65;margin-top:6px">Each version is genuinely restructured for that tool\'s format — parameters, negative fields, audio lines or instruction style — not one generic prompt copied across platforms.</p>'
+        + '<div class="opt-tabs">'+opts.map(function(o){
+            return '<button type="button" data-opt="'+esc(o.platform)+'" class="'+(o.platform===active.platform?"active":"")+'" aria-label="'+esc(o.platform)+' optimized version">'+esc(o.platform)+' · '+esc(o.status)+'</button>';
+          }).join("")+'</div>'
+        + '<div class="head" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h3>'+esc(active.platform)+'</h3>'+copyBtn(active.prompt,"Copy "+active.platform)+'</div>'
+        + '<p class="prompt-mono">'+esc(active.prompt)+'</p>'
+        + '<p style="font-size:12.5px;color:var(--dim);margin-top:12px;line-height:1.6">'+esc(active.notes)+'</p></div>';
+      $all("[data-opt]",tabRoot).forEach(function(b){
+        b.addEventListener("click",function(){
+          active = opts.filter(function(o){return o.platform===b.getAttribute("data-opt");})[0]||opts[0];
+          draw();
+        });
+      });
+    }
+    draw();
+  }
+  function paintQuality(){
+    tabRoot.innerHTML = '<div class="prompt-block glass">'+qualityView(p.quality,p.type,p.bestPlatform)+'</div>';
+  }
+  function paintImprove(){
+    tabRoot.innerHTML = '<div id="detail-improve"></div>';
+    bindImprove($("#detail-improve"),
+      function(){return {body:p.body,negative:p.negative,type:p.type,platform:p.bestPlatform};},
+      function(improved, negative, score){
+        var list = state.versions[p.id] = state.versions[p.id]||[];
+        list.push({version:list.length+2, body:improved, negative:negative,
+          changes:"Template improvement applied in this session", qualityScore:score});
+        p.body = improved; p.negative = negative;
+        p.quality = L.analyzeQuality(p.body,p.negative,p.type,p.settings,p.bestPlatform);
+        p.qualityScore = p.quality.score;
+        p.status = p.qualityScore>=80?"ai_reviewed":"needs_improvement";
+        toast("Improved version applied for this session. Reload resets it.");
+        render();
+      });
+  }
+  function paintHistory(){
+    var versions = state.versions[p.id]||[];
+    tabRoot.innerHTML = '<div class="prompt-block glass"><h3>Version History</h3>'
+      + '<p style="font-size:13px;color:var(--dim);line-height:1.65;margin-top:6px">Version 1 is the published library prompt — quality '+p.qualityScore+'/100, '+esc(STATUS_LABEL[p.status]||p.status)+'). '
+      + 'Improvements you apply here create session versions below; nothing is saved server-side on this public page, and no Tested or Verified label exists without a recorded real test.</p>'
+      + (versions.length
+        ? versions.map(function(v){
+            return '<div class="prompt-block" style="background:rgba(255,255,255,.04);margin-top:14px"><div class="head"><h3>Version '+v.version+' · '+v.qualityScore+'/100</h3>'+copyBtn(v.body,"Copy")+'</div>'
+              + '<p style="font-size:12.5px;color:var(--dim);margin-bottom:8px">'+esc(v.changes)+'</p>'
+              + '<p class="prompt-mono">'+esc(v.body)+'</p></div>';
+          }).join("")
+        : '<p style="font-size:13.5px;color:var(--dim);margin-top:14px">No session versions yet — use the Improve tab to create one.</p>')
+      + '</div>';
+  }
+  var painters = {prompt:paintPrompt, optimized:paintOptimized, quality:paintQuality, improve:paintImprove, history:paintHistory};
+  $all("[data-tab]").forEach(function(b){
+    b.addEventListener("click",function(){
+      $all("[data-tab]").forEach(function(x){x.classList.remove("active");x.setAttribute("aria-selected","false");});
+      b.classList.add("active"); b.setAttribute("aria-selected","true");
+      painters[b.getAttribute("data-tab")]();
+    });
+  });
+  paintPrompt();
+  var dl = $("#detail-download");
+  if(dl) dl.addEventListener("click",function(){
+    downloadText(p.slug+".txt",
+      p.title+"\n"+p.categoryName+" · "+p.type+" · Best: "+p.bestPlatform+" · Free\n\nPROMPT\n"+p.body
+      +"\n\nNEGATIVE PROMPT\n"+p.negative+"\n\nSETTINGS\n"+p.settings+"\n");
+    toast("Prompt downloaded.");
+  });
+}
+
+
+/* ---------- Generators ---------- */
+function fieldHtml(label, inner, hint){
+  return '<div class="field-row"><label>'+esc(label)+'</label>'+inner
+    + (hint?'<p class="hint">'+esc(hint)+'</p>':"")+'</div>';
+}
+function textIn(id,label,placeholder,area){
+  return fieldHtml(label, area
+    ? '<textarea class="field" id="'+id+'" rows="3" aria-label="'+esc(label)+'" placeholder="'+esc(placeholder||"")+'"></textarea>'
+    : '<input class="field" id="'+id+'" aria-label="'+esc(label)+'" placeholder="'+esc(placeholder||"")+'" />');
+}
+function selectIn(id,label,options){
+  return fieldHtml(label,'<select class="field" id="'+id+'" aria-label="'+esc(label)+'">'
+    + options.map(function(o){return '<option>'+esc(o)+'</option>';}).join("")+'</select>');
+}
+function platformIn(id,kind,label,selected){
+  return fieldHtml(label||"AI platform",'<select class="field" id="'+id+'" aria-label="'+esc(label||"AI platform")+'">'
+    + platformOptions(kind,selected||"",false)+'</select>');
+}
+function genResultHtml(result, type, platform){
+  var q = L.analyzeQuality(result.body,result.negative,type,result.settings,platform);
+  var poolNames = type==="image"
+    ? ["Midjourney","FLUX","ChatGPT Image","Leonardo AI","Ideogram","Adobe Firefly","Gemini","Stable Diffusion","Recraft"]
+    : type==="video"||type==="animation"
+    ? ["Google Veo","Kling AI","Runway","Luma Dream Machine","Pika","Hailuo AI","Seedance"]
+    : ["ChatGPT","Claude","Gemini (Text)","Perplexity"];
+  var compatible = poolNames.map(function(name){
+    return {platform:name, status:name===platform?"Native":"Adaptable",
+      notes:name===platform?"Written for this platform's format.":"Use the optimized version for this tool."};
+  });
+  return {q:q, compatible:compatible, html:
+    engineNote()
+    + '<div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>Generated Prompt</h3>'+copyBtn(result.body,"Copy Prompt")+'</div>'
+    + '<p class="prompt-mono">'+esc(result.body)+'</p></div>'
+    + (result.negative?'<div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>Negative Prompt</h3>'+copyBtn(result.negative,"Copy")+'</div>'
+      + '<p class="prompt-mono">'+esc(result.negative)+'</p></div>':"")
+    + '<div class="prompt-block" style="background:rgba(255,255,255,.04)"><h3 style="margin-bottom:8px">Recommended Settings</h3>'
+    + '<p style="font-size:13.5px;line-height:1.7;color:var(--dim)">'+esc(result.settings)+'</p>'
+    + '<div class="chip-row" style="margin-top:12px"><span class="chip chip-violet">'+icon("zap")+'Best: '+esc(platform)+'</span>'
+    + compatible.map(function(c){return '<span class="chip" title="'+esc(c.notes)+'">'+esc(c.platform)+' — '+c.status+'</span>';}).join("")
+    + '</div><div id="gen-opt"></div></div>'
+    + '<div class="prompt-block" style="background:rgba(255,255,255,.04)">'+qualityView(q,type,platform)+'</div>'
+    + '<div id="gen-improve"></div>'
+    + '<div class="action-row">'+copyBtn(result.body,"Copy Prompt")
+    + '<button type="button" class="btn-ghost" id="gen-regen">'+icon("refresh-cw")+'Regenerate</button>'
+    + '<button type="button" class="btn-ghost" id="gen-save">'+icon("heart")+'Save to My Library</button></div>'
+    + '<p style="font-size:12px;color:var(--dim);margin-top:10px">Saved prompts live in this browser session only and reset on reload.</p>'};
+}
+function bindGenResult(root, result, type, platform, regenerate){
+  var built = genResultHtml(result,type,platform);
+  root.innerHTML = '<div class="result-card glass fade-up">'+built.html+'</div>';
+  var optRoot = $("#gen-opt",root);
+  var opts = built.compatible.map(function(c){
+    return L.optimizeForPlatform(result.body,result.negative,c.platform,type);
+  });
+  var active = opts.filter(function(o){return o.platform===platform;})[0]||opts[0];
+  function drawOpt(){
+    optRoot.innerHTML = '<h3 style="font-size:15px;font-weight:800;margin-top:18px">Platform-Optimized Versions</h3>'
+      + '<div class="opt-tabs">'+opts.map(function(o){
+          return '<button type="button" data-gopt="'+esc(o.platform)+'" class="'+(o.platform===active.platform?"active":"")+'" aria-label="'+esc(o.platform)+' optimized version">'+esc(o.platform)+'</button>';
+        }).join("")+'</div>'
+      + '<div style="display:flex;justify-content:flex-end;margin-bottom:8px">'+copyBtn(active.prompt,"Copy "+active.platform)+'</div>'
+      + '<p class="prompt-mono">'+esc(active.prompt)+'</p>'
+      + '<p style="font-size:12.5px;color:var(--dim);margin-top:10px;line-height:1.6">'+esc(active.notes)+'</p>';
+    $all("[data-gopt]",optRoot).forEach(function(b){
+      b.addEventListener("click",function(){
+        active = opts.filter(function(o){return o.platform===b.getAttribute("data-gopt");})[0]||opts[0];
+        drawOpt();
+      });
+    });
+  }
+  drawOpt();
+  bindImprove($("#gen-improve",root),
+    function(){return {body:result.body,negative:result.negative,type:type,platform:platform};}, null);
+  $("#gen-regen",root).addEventListener("click",regenerate);
+  $("#gen-save",root).addEventListener("click",function(){
+    state.generated.unshift({id:nextGenId++, title:result.title||"Generated prompt",
+      body:result.body, negative:result.negative, settings:result.settings,
+      type:type, platform:platform, qualityScore:built.q.score});
+    toast("Saved to My Library for this session.");
+  });
+}
+function viewGeneratorHub(){
+  var cards = [
+    ["image","Image Prompt Generator","Subject, style, lighting, camera and palette engineered into a copy-ready image prompt with negative prompt, settings and platform versions.","/generator/image"],
+    ["film","Video Prompt Generator","One clear action, locked character identity, continuity instructions and sound design — formatted for Veo, Kling, Runway and more.","/generator/video"],
+    ["sparkles","Universal Prompt Generator","Turn a simple idea into a professional prompt for image, video, text, story, ads, social, business or coding.","/generator/universal"],
+    ["clapperboard","Cinematic Scene Builder","Connected multi-scene stories with identity locks, opening and ending frames, camera moves and export.","/cinematic-scene-builder"]
+  ];
+  return '<main class="wrap page"><div class="page-head"><h1>AI Prompt <span class="grad-text">Generators</span></h1>'
+    + '<p>Template-based generators with error prevention, identity locks and quality scoring — clearly labeled, because no live AI model is connected on this public page. Everything is free.</p></div>'
+    + '<div class="feature-grid" style="margin-top:32px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">'
+    + cards.map(function(c){
+        return '<article class="feature glass card-hover"><span class="ficon">'+icon(c[0])+'</span><h3>'+c[1]+'</h3><p>'+c[2]+'</p>'
+          + '<button type="button" class="btn-primary" data-nav="'+c[3]+'" style="margin-top:20px;border-radius:999px" aria-label="Open '+c[1]+'">Open Generator</button></article>';
+      }).join("")
+    + '</div></main>';
+}
+function genShell(titleHtml, sub, formHtml){
+  return '<main class="wrap page"><div class="page-head"><h1>'+titleHtml+'</h1><p>'+esc(sub)+'</p></div>'
+    + '<div class="gen-grid"><form class="form-card glass" id="gen-form">'+engineNote()+formHtml+'</form>'
+    + '<div id="gen-out">'+emptyState("Your prompt will appear here",
+        "Full prompt, negative prompt, settings, compatible tools, optimized versions and a quality score — ready to copy into your AI tool.")+'</div></div></main>';
+}
+function val(id){ var el=document.getElementById(id); return el?el.value.trim():""; }
+function viewImageGenerator(){
+  return genShell('Image Prompt <span class="grad-text">Generator</span>',
+    "Describe the image; PromptVerse engineers the prompt — with error prevention, negative prompt, settings and platform versions.",
+    textIn("g-subject","Subject *","e.g. a brave little fox cub in a teal explorer vest",true)
+    + '<div class="form-2col">'
+    + selectIn("g-style","Style",["Cinematic","Ultra-realistic","3D cartoon","Anime","Fantasy","Luxury","Product photography","Minimalist","Cyberpunk","Portrait"])
+    + platformIn("g-platform","image","AI platform","FLUX")
+    + textIn("g-environment","Environment","e.g. sun-dappled forest clearing with a mossy log")
+    + textIn("g-lighting","Lighting","e.g. golden-hour backlight")
+    + textIn("g-mood","Mood","e.g. wonder and courage")
+    + selectIn("g-cameraAngle","Camera angle",["Eye-level shot","Low hero angle","High angle","Close-up","Extreme close-up","Wide establishing shot","Over-the-shoulder","Top-down flat lay"])
+    + selectIn("g-lens","Camera lens",["24mm wide","35mm","50mm","85mm portrait","100mm macro","135mm telephoto"])
+    + textIn("g-palette","Color palette","e.g. teal shadows, warm amber highlights")
+    + selectIn("g-composition","Composition",["Rule of thirds","Centered symmetry","Leading lines","Negative space","Foreground framing","Diagonal dynamic"])
+    + selectIn("g-aspect","Aspect ratio",["16:9","9:16","4:5","1:1","3:2","21:9"])
+    + selectIn("g-quality","Quality",["Ultra-detailed, sharp focus","Photorealistic, natural texture","Clean vector-ready","Painterly detail"])
+    + '</div>'
+    + '<button type="submit" class="btn-primary" style="width:100%;padding:14px" aria-label="Generate image prompt">Generate Image Prompt</button>');
+}
+function bindImageGenerator(){
+  $("#gen-form").addEventListener("submit",function(e){
+    e.preventDefault();
+    if(!val("g-subject")){ toast("Describe the subject first."); $("#g-subject").focus(); return; }
+    var inputs={subject:val("g-subject"),style:val("g-style"),platform:val("g-platform"),
+      environment:val("g-environment"),lighting:val("g-lighting"),mood:val("g-mood"),
+      cameraAngle:val("g-cameraAngle"),lens:val("g-lens"),palette:val("g-palette"),
+      composition:val("g-composition"),aspect:val("g-aspect"),quality:val("g-quality")};
+    function run(){ bindGenResult($("#gen-out"), L.templateGenerate("image",inputs), "image", inputs.platform, run); }
+    run();
+  });
+}
+function viewVideoGenerator(){
+  var charOptions = state.characters.length
+    ? fieldHtml("Use a saved character (Identity Lock)",
+        '<select class="field" id="g-characterId" aria-label="Use a saved character"><option value="">Describe a character below instead</option>'
+        + state.characters.map(function(c){return '<option value="'+c.id+'">'+esc(c.name)+'</option>';}).join("")+'</select>')
+    : "";
+  return genShell('Video Prompt <span class="grad-text">Generator</span>',
+    "One clear action, locked character identity, continuity instructions and sound design — formatted for your video platform.",
+    charOptions
+    + textIn("g-character","Character *","e.g. Milo, a boy with curly brown hair in a turquoise hoodie with a yellow star",true)
+    + textIn("g-characterReference","Character reference / identity details","Face, hairstyle, clothing, accessories that must never change",true)
+    + '<div class="form-2col">'
+    + textIn("g-scene","Scene","e.g. buying oranges at a sunny market")
+    + textIn("g-location","Location","e.g. village market, striped awnings")
+    + '</div>'
+    + textIn("g-action","Action *","One clear, physically plausible action",true)
+    + '<div class="form-2col">'
+    + selectIn("g-cameraMovement","Camera movement",["Slow dolly-in","Tracking shot","Orbital arc","Locked-off wide","Crane rise","Pan left","Pan right","Zoom in","Handheld stabilized"])
+    + selectIn("g-cameraAngle","Camera angle",["Eye-level","Low hero angle","High angle","Close-up","Wide shot","Over-the-shoulder"])
+    + textIn("g-lighting","Lighting","e.g. warm morning sunlight, consistent")
+    + selectIn("g-style","Visual style",["Cinematic","3D cartoon animation","Anime","Ultra-realistic","Fantasy","Luxury commercial","Kids animation"])
+    + selectIn("g-duration","Duration",["5 seconds","8 seconds","10 seconds","15 seconds"])
+    + textIn("g-mood","Mood","e.g. joyful and warm")
+    + textIn("g-sfx","Sound effects","e.g. market ambience, coins clinking")
+    + textIn("g-music","Background music","e.g. gentle plucked strings")
+    + platformIn("g-platform","video","AI platform","Kling AI")
+    + '</div>'
+    + textIn("g-dialogue","Dialogue (exact words, optional)","e.g. Three oranges, please!")
+    + '<button type="submit" class="btn-primary" style="width:100%;padding:14px" aria-label="Generate video prompt">Generate Video Prompt</button>');
+}
+function bindVideoGenerator(){
+  var charSel = $("#g-characterId");
+  if(charSel) charSel.addEventListener("change",function(){
+    var c = state.characters.filter(function(x){return x.id===+charSel.value;})[0];
+    if(c){
+      $("#g-character").value = c.name+(c.clothing?", wearing "+c.clothing:"");
+      $("#g-characterReference").value = L.characterBlock(c);
+    }
+  });
+  $("#gen-form").addEventListener("submit",function(e){
+    e.preventDefault();
+    if(!val("g-character")||!val("g-action")){ toast("Character and action are required."); return; }
+    var inputs={character:val("g-character"),characterReference:val("g-characterReference"),
+      scene:val("g-scene"),location:val("g-location"),action:val("g-action"),
+      cameraMovement:val("g-cameraMovement"),cameraAngle:val("g-cameraAngle"),
+      lighting:val("g-lighting"),style:val("g-style"),duration:val("g-duration"),
+      mood:val("g-mood"),sfx:val("g-sfx"),music:val("g-music"),
+      dialogue:val("g-dialogue"),platform:val("g-platform")};
+    function run(){
+      var result = L.templateGenerate("video",inputs);
+      if(inputs.characterReference) result.body += " " + inputs.characterReference;
+      bindGenResult($("#gen-out"), result, "video", inputs.platform, run);
+    }
+    run();
+  });
+}
+function viewUniversalGenerator(){
+  return genShell('Universal Prompt <span class="grad-text">Generator</span>',
+    "Enter a simple idea and transform it into a professional, structured prompt for your AI tool.",
+    textIn("g-idea","Your idea *","e.g. a kids song about counting stars with a cute star character",true)
+    + '<div class="form-2col">'
+    + selectIn("g-contentType","Content type",["image","video","text","story","animation","advertisement","social media","business","coding","other"])
+    + platformIn("g-platform","all","AI tool","ChatGPT Image")
+    + selectIn("g-style","Style",["Cinematic","Ultra-realistic","3D cartoon","Anime","Luxury","Minimalist","Playful","Professional","Poetic"])
+    + selectIn("g-detail","Detail level",["High","Medium","Maximum detail","Concise"])
+    + '</div>'
+    + textIn("g-format","Output format","e.g. 16:9, vertical 9:16, headings + bullets, 60 seconds")
+    + '<button type="submit" class="btn-primary" style="width:100%;padding:14px" aria-label="Generate universal prompt">Generate Prompt</button>');
+}
+function bindUniversalGenerator(){
+  $("#gen-form").addEventListener("submit",function(e){
+    e.preventDefault();
+    if(!val("g-idea")){ toast("Enter your idea first."); $("#g-idea").focus(); return; }
+    var inputs={idea:val("g-idea"),contentType:val("g-contentType"),platform:val("g-platform"),
+      style:val("g-style"),detail:val("g-detail"),format:val("g-format")};
+    var type = ["image","video","animation"].indexOf(inputs.contentType)>=0 ? inputs.contentType : "text";
+    function run(){ bindGenResult($("#gen-out"), L.templateGenerate("universal",inputs), type, inputs.platform, run); }
+    run();
+  });
+}
+
+/* ---------- Quality checker ---------- */
+function viewQualityChecker(){
+  return '<main class="wrap page"><div class="page-head"><h1>Prompt Quality <span class="grad-text">Checker</span></h1>'
+    + '<p>18-point structural analysis: clarity, identity, continuity, camera, lighting, compatibility, contradictions, artifact risks and more.</p></div>'
+    + '<div class="gen-grid"><form class="form-card glass" id="qc-form">'
+    + fieldHtml("Prompt to check *",'<textarea class="field prompt-mono" id="qc-body" rows="9" aria-label="Prompt to check" placeholder="Paste any image, video or text prompt…"></textarea>')
+    + fieldHtml("Negative prompt — optional",'<textarea class="field prompt-mono" id="qc-negative" rows="3" aria-label="Negative prompt" placeholder="blurry, deformed hands, extra fingers…"></textarea>')
+    + '<div class="form-2col">'
+    + selectIn("qc-type","Prompt type",["image","video","animation","text"])
+    + platformIn("qc-platform","all","Target AI platform","Midjourney")
+    + '</div>'
+    + '<button type="submit" class="btn-primary" style="width:100%;padding:14px" aria-label="Run quality check">Run Quality Check</button>'
+    + '<button type="button" class="btn-ghost" id="qc-sample" style="width:100%;margin-top:10px">Try a weak sample prompt</button>'
+    + '</form><div id="qc-out">'
+    + emptyState("Your quality report will appear here","Score breakdown, the full 18-point checklist, detected issues and concrete fixes — plus one-click improvement.")
+    + '</div></div></main>';
+}
+function bindQualityChecker(){
+  $("#qc-sample").addEventListener("click",function(){
+    $("#qc-body").value = "A nice beautiful girl in a city, amazing quality, cool stuff";
+    $("#qc-negative").value = "";
+  });
+  $("#qc-form").addEventListener("submit",function(e){
+    e.preventDefault();
+    var body=val("qc-body"), negative=val("qc-negative"), type=val("qc-type"), platform=val("qc-platform");
+    if(body.length<3){ toast("Paste a prompt to check first."); $("#qc-body").focus(); return; }
+    var q = L.analyzeQuality(body,negative,type,"",platform);
+    $("#qc-out").innerHTML = '<div class="result-card glass fade-up">'
+      + '<div class="prompt-block" style="background:rgba(255,255,255,.04)">'+qualityView(q,type,platform)+'</div>'
+      + '<div id="qc-improve"></div></div>';
+    bindImprove($("#qc-improve"),
+      function(){return {body:body,negative:negative,type:type,platform:platform};}, null);
+  });
+}
+
+/* ---------- Cinematic Scene Builder ---------- */
+var SCENE_BEATS = ["Establishing opening: the character enters the location and takes in the scene",
+  "Discovery: something catches the character's attention and draws them closer",
+  "First challenge: an obstacle appears and the character reacts",
+  "Turning point: the character makes a decision that changes the direction",
+  "Rising tension: stakes increase as the character commits fully",
+  "Climax: the decisive action happens in one clear beat",
+  "Aftermath: the character absorbs the result, emotion on face",
+  "Resolution: a calm final image that closes the story"];
+var SCENE_CAMERAS = ["Slow dolly-in, eye level, smooth gimbal","Tracking shot alongside the character, steady pace",
+  "Gentle orbital arc, subject center-right","Locked-off wide, action plays inside the frame",
+  "Slow crane rise revealing the location","Pan following the character's gaze, then settle"];
+function buildProject(f, variant){
+  var block;
+  var saved = state.characters.filter(function(c){return c.id===+f.characterId;})[0];
+  if(saved) block = L.characterBlock(saved);
+  else block = L.characterBlock({name:f.characterName||"Main character",ageRange:"",faceShape:f.characterAppearance,
+    eyeColor:"",hairColor:"",hairstyle:"",skinTone:"",bodyProportions:"",heightRange:"",
+    clothing:f.clothing,accessories:"",distinctive:"",personality:"",voice:""});
+  var scenes = [];
+  for(var i=0;i<f.sceneCount;i++){
+    var beat = SCENE_BEATS[Math.min(i,SCENE_BEATS.length-1)];
+    var camera = SCENE_CAMERAS[(i+(variant||0))%SCENE_CAMERAS.length];
+    var opening = i===0
+      ? "Wide establishing frame of "+(f.location||"the location")+"; "+(f.characterName||"the character")+" stands center-right, "+(f.clothing||"in their locked outfit")+"."
+      : "Exact continuation of scene "+i+"'s ending frame: same position, clothing, props and lighting.";
+    var ending = i===f.sceneCount-1
+      ? "Final held frame: character at rest, story resolved, gentle fade-ready stillness."
+      : "Beat resolves into a clean held pose that opens scene "+(i+2)+" without a jump cut.";
+    var prompt = "Opening frame: "+opening+" Action: "+beat+" — story: "+f.storyIdea
+      +". Camera: "+camera+". Environment: "+(f.location||"consistent single location")
+      +", unchanged across scenes. Lighting: consistent motivated "+f.mood+" lighting, no flicker. Visual style: "+f.style
+      +". Sound design: natural ambience with a subtle underscore. Ending frame: "+ending+" "+block
+      +" Scene Continuity Lock: opens where the previous scene ended; props, clothing, lighting and time of day stay consistent; no teleportation."
+      +" Anatomically correct hands, exactly five fingers, correct proportions, no duplicate characters, no morphing. Duration "+f.durationPerScene+", aspect ratio 16:9, 24fps, professional quality.";
+    scenes.push({number:i+1,duration:f.durationPerScene,opening:opening,action:beat,camera:camera,
+      environment:f.location||"Consistent single location",lighting:"Consistent "+f.mood+" motivated lighting",
+      sound:"Natural ambience, subtle underscore",ending:ending,
+      connection:i===f.sceneCount-1?"Story closes.":"Ending pose becomes scene "+(i+2)+"'s opening frame.",
+      prompt:prompt,
+      negative:"morphing, warping, flickering, duplicate characters, extra limbs, deformed hands, clothing changing, background shifting, watermark, logo, readable text"});
+  }
+  return {id:nextProjectId++, title:f.storyIdea.slice(0,60), storyIdea:f.storyIdea,
+    characterBlock:block, platform:f.platform, style:f.style, mood:f.mood, location:f.location, scenes:scenes};
+}
+function viewSceneBuilder(){
+  var charOptions = fieldHtml("Saved character profile",
+    '<select class="field" id="s-characterId" aria-label="Saved character profile"><option value="">Describe a character below instead</option>'
+    + state.characters.map(function(c){return '<option value="'+c.id+'">'+esc(c.name)+'</option>';}).join("")+'</select>');
+  var projects = state.projects.length
+    ? '<h2 style="font-size:18px;font-weight:800;margin:28px 0 12px">My Projects (this session)</h2>'
+      + state.projects.map(function(p){
+          return '<div class="glass" style="display:flex;align-items:center;gap:10px;border-radius:16px;padding:14px 16px;margin-bottom:10px">'
+            + '<button type="button" data-open-project="'+p.id+'" aria-label="Open project '+esc(p.title)+'" style="flex:1;min-width:0;text-align:left">'
+            + '<span style="display:block;font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p.title)+'</span>'
+            + '<span style="font-size:12px;color:var(--dim)">'+p.scenes.length+' scenes · '+esc(p.platform)+'</span></button>'
+            + '<button type="button" class="icon-btn" data-delete-project="'+p.id+'" aria-label="Delete project">'+icon("trash-2")+'</button></div>';
+        }).join("")
+    : "";
+  return '<main class="wrap page"><div class="page-head"><h1>Cinematic <span class="grad-text">Scene Builder</span></h1>'
+    + '<p>Connected scenes with a locked character identity, opening and ending frames, camera movement, sound design and continuity instructions.</p></div>'
+    + '<div class="gen-grid"><div><form class="form-card glass" id="scene-form">'+engineNote()
+    + textIn("s-storyIdea","Story idea *","e.g. Milo counts glowing stars with Twinkle before bedtime",true)
+    + charOptions
+    + '<div class="form-2col">'
+    + textIn("s-characterName","Main character","e.g. Milo")
+    + textIn("s-clothing","Clothing (locked)","e.g. turquoise hoodie, yellow star")
+    + '</div>'
+    + textIn("s-characterAppearance","Character appearance","Age, face, hair, eyes, distinctive features",true)
+    + '<div class="form-2col">'
+    + textIn("s-location","Location","e.g. cozy rooftop under a starry sky")
+    + textIn("s-mood","Mood","e.g. warm and hopeful")
+    + '</div>'
+    + fieldHtml("Number of scenes: 4",'<input class="field" id="s-sceneCount" type="range" min="2" max="10" value="4" aria-label="Number of scenes" />')
+    + '<div class="form-2col">'
+    + selectIn("s-durationPerScene","Duration per scene",["5s","8s","10s","15s"])
+    + platformIn("s-platform","video","AI video platform","Kling AI")
+    + selectIn("s-style","Visual style",["Cinematic","3D cartoon animation","Kids animation","Anime","Ultra-realistic","Fantasy","Luxury commercial"])
+    + '</div>'
+    + '<button type="submit" class="btn-primary" style="width:100%;padding:14px" aria-label="Build connected scenes">Build Connected Scenes</button>'
+    + '</form>'+projects+'</div>'
+    + '<div id="scene-out">'+emptyState("Your connected scenes will appear here",
+        "Each scene carries the identity lock, opening and ending frames, camera, lighting, sound and the exact connection into the next scene.")+'</div>'
+    + '</div></main>';
+}
+function paintProject(root, project){
+  var q = L.analyzeQuality(project.scenes.map(function(s){return s.prompt;}).join(" "),
+    project.scenes[0]?project.scenes[0].negative:"","video","",project.platform);
+  var allText = project.scenes.map(function(s){
+    return "SCENE "+s.number+" ("+s.duration+")\n"+s.prompt+"\nNegative: "+s.negative;
+  }).join("\n\n");
+  root.innerHTML = '<div class="fade-up">'
+    + '<div class="result-card glass" style="margin-bottom:16px">'+engineNote()
+    + '<h2 style="font-size:22px;font-weight:800">'+esc(project.title)+'</h2>'
+    + '<div class="chip-row" style="margin:12px 0"><span class="chip chip-violet">'+esc(project.platform)+'</span>'
+    + '<span class="chip">'+project.scenes.length+' scenes</span><span class="chip">'+esc(project.style)+'</span>'
+    + '<span class="chip chip-free">Quality '+q.score+'/100</span></div>'
+    + '<div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>Character Reference Block</h3>'+copyBtn(project.characterBlock,"Copy")+'</div>'
+    + '<p style="font-size:13.5px;line-height:1.7;color:var(--dim)">'+esc(project.characterBlock)+'</p></div>'
+    + '<div class="action-row">'+copyBtn(allText,"Copy All Scenes")
+    + '<button type="button" class="btn-ghost" id="proj-export">'+icon("download")+'Export Prompts</button>'
+    + '<button type="button" class="btn-ghost" id="proj-quality">'+icon("gauge")+'Quality Report</button></div>'
+    + '<div id="proj-quality-out"></div></div>'
+    + project.scenes.map(function(s){
+        var opt = L.optimizeForPlatform(s.prompt,s.negative,project.platform,"video");
+        return '<article class="scene-card glass"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">'
+          + '<h3>Scene '+s.number+' <span style="color:var(--dim);font-size:13px;font-weight:600">· '+esc(s.duration)+'</span></h3>'
+          + '<div class="chip-row">'+copyBtn(s.prompt,"Copy Scene")
+          + '<button type="button" class="btn-ghost" data-regen-scene="'+s.number+'" aria-label="Regenerate scene '+s.number+'">'+icon("refresh-cw")+'Regenerate</button>'
+          + '<button type="button" class="btn-ghost" data-edit-scene="'+s.number+'" aria-label="Edit scene '+s.number+'">'+icon("pencil")+'Edit</button></div></div>'
+          + '<div class="scene-meta">'
+          + [["Opening frame",s.opening],["Action",s.action],["Camera",s.camera],["Environment",s.environment],
+             ["Lighting",s.lighting],["Sound design",s.sound],["Ending frame",s.ending],["Next scene connection",s.connection]]
+            .map(function(m){return '<div class="cell"><b>'+m[0]+'</b>'+esc(m[1])+'</div>';}).join("")
+          + '</div><div data-scene-body="'+s.number+'">'
+          + '<div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>Scene Prompt</h3>'+copyBtn(s.prompt,"Copy")+'</div>'
+          + '<p class="prompt-mono">'+esc(s.prompt)+'</p></div>'
+          + '<div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>'+esc(project.platform)+' Optimized</h3>'+copyBtn(opt.prompt,"Copy "+project.platform)+'</div>'
+          + '<p class="prompt-mono">'+esc(opt.prompt)+'</p>'
+          + '<p style="font-size:12.5px;color:var(--dim);margin-top:10px;line-height:1.6">'+esc(opt.notes)+'</p></div>'
+          + '<p style="font-size:12.5px;color:var(--dim);line-height:1.6"><b style="color:var(--text)">Negative:</b> '+esc(s.negative)+'</p>'
+          + '</div></article>';
+      }).join("")
+    + '</div>';
+  $("#proj-export",root).addEventListener("click",function(){
+    downloadTe

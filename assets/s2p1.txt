@@ -1,0 +1,660 @@
+xt(L.slugify(project.title)+"-scenes.txt",
+      project.title+"\nPlatform: "+project.platform+" · Style: "+project.style+"\n\nCHARACTER REFERENCE BLOCK\n"
+      +project.characterBlock+"\n\n"+allText+"\n");
+    toast("Scenes exported as a text file.");
+  });
+  $("#proj-quality",root).addEventListener("click",function(){
+    $("#proj-quality-out",root).innerHTML =
+      '<div class="prompt-block" style="background:rgba(255,255,255,.04);margin-top:16px">'+qualityView(q,"video",project.platform)+'</div>';
+  });
+  $all("[data-regen-scene]",root).forEach(function(b){
+    b.addEventListener("click",function(){
+      var num=+b.getAttribute("data-regen-scene");
+      var scene=project.scenes[num-1];
+      var idx=SCENE_CAMERAS.indexOf(scene.camera);
+      scene.camera=SCENE_CAMERAS[(idx+1)%SCENE_CAMERAS.length];
+      scene.prompt=scene.prompt.replace(/Camera: [^.]*\./,"Camera: "+scene.camera+".");
+      paintProject(root,project);
+      toast("Scene "+num+" regenerated with a new camera move.");
+    });
+  });
+  $all("[data-edit-scene]",root).forEach(function(b){
+    b.addEventListener("click",function(){
+      var num=+b.getAttribute("data-edit-scene");
+      var scene=project.scenes[num-1];
+      var body=$('[data-scene-body="'+num+'"]',root);
+      body.innerHTML = fieldHtml("Action",'<textarea class="field" id="edit-action-'+num+'" rows="2" aria-label="Scene '+num+' action">'+esc(scene.action)+'</textarea>')
+        + fieldHtml("Scene prompt",'<textarea class="field prompt-mono" id="edit-prompt-'+num+'" rows="7" aria-label="Scene '+num+' prompt">'+esc(scene.prompt)+'</textarea>')
+        + '<button type="button" class="btn-primary" id="edit-save-'+num+'">Save Scene</button>';
+      $("#edit-save-"+num,root).addEventListener("click",function(){
+        scene.action=$("#edit-action-"+num,root).value;
+        scene.prompt=$("#edit-prompt-"+num,root).value;
+        paintProject(root,project);
+        toast("Scene "+num+" saved for this session.");
+      });
+    });
+  });
+}
+function bindSceneBuilder(){
+  var range=$("#s-sceneCount");
+  if(range) range.addEventListener("input",function(){
+    var label=range.closest(".field-row").querySelector("label");
+    if(label) label.textContent="Number of scenes: "+range.value;
+  });
+  $("#scene-form").addEventListener("submit",function(e){
+    e.preventDefault();
+    if(val("s-storyIdea").length<3){ toast("Describe your story idea first."); $("#s-storyIdea").focus(); return; }
+    var f={storyIdea:val("s-storyIdea"),characterId:val("s-characterId"),
+      characterName:val("s-characterName"),clothing:val("s-clothing"),
+      characterAppearance:val("s-characterAppearance"),location:val("s-location"),
+      mood:val("s-mood")||"cinematic",sceneCount:+val("s-sceneCount")||4,
+      durationPerScene:val("s-durationPerScene"),platform:val("s-platform"),style:val("s-style")};
+    var project=buildProject(f,0);
+    state.projects.unshift(project);
+    paintProject($("#scene-out"),project);
+    toast("Connected scenes built — free, as everything here.");
+  });
+  $all("[data-open-project]").forEach(function(b){
+    b.addEventListener("click",function(){
+      var p=state.projects.filter(function(x){return x.id===+b.getAttribute("data-open-project");})[0];
+      if(p) paintProject($("#scene-out"),p);
+    });
+  });
+  $all("[data-delete-project]").forEach(function(b){
+    b.addEventListener("click",function(){
+      state.projects=state.projects.filter(function(x){return x.id!==+b.getAttribute("data-delete-project");});
+      render(); toast("Project deleted.");
+    });
+  });
+}
+
+/* ---------- Characters ---------- */
+var CHAR_FIELDS = [
+  ["name","Character name *","e.g. Milo"],["ageRange","Age range","e.g. 6–8 years old"],
+  ["faceShape","Face shape","e.g. round face, soft cheeks"],["eyeColor","Eye color","e.g. warm brown"],
+  ["hairColor","Hair color","e.g. chestnut brown"],["hairstyle","Hairstyle","e.g. curly mop, side part"],
+  ["skinTone","Skin tone","e.g. warm light brown"],["bodyProportions","Body proportions","e.g. chibi 3-head proportions"],
+  ["heightRange","Height range","e.g. small child, 110 cm"],["clothing","Clothing (locked)","e.g. turquoise hoodie with yellow star, navy shorts"],
+  ["accessories","Accessories","e.g. red sneakers, star hair clip"],["distinctive","Distinctive features","e.g. dimple on left cheek, freckles"],
+  ["personality","Personality","e.g. curious, gentle, brave"],["voice","Voice (for talking video)","e.g. sweet young boy voice, cheerful"]
+];
+function viewCharacters(){
+  return '<main class="wrap page"><div class="page-head"><h1>Character <span class="grad-text">Consistency</span></h1>'
+    + '<p>Reusable Character Identity Locks. Save a profile once, insert its reference block into every scene, and attach a reference image for tools that support character reference or image-to-video. Profiles live in this browser session and reset on reload.</p></div>'
+    + '<div class="gen-grid"><form class="form-card glass" id="char-form">'
+    + '<h2 style="font-size:18px;font-weight:800;margin-bottom:16px" id="char-form-title">New Character Profile</h2>'
+    + '<div class="form-2col">'
+    + CHAR_FIELDS.map(function(f){return textIn("c-"+f[0],f[1],f[2]);}).join("")
+    + '</div>'
+    + fieldHtml("Character reference image (optional)",
+        '<input class="field" id="c-image" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Character reference image" />',
+        "JPEG, PNG or WebP. Shown on the character sheet in this session only — never uploaded.")
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+    + '<button type="submit" class="btn-primary" style="flex:1;padding:13px" aria-label="Save character profile">Save Character</button>'
+    + '<button type="button" class="btn-ghost" id="char-cancel" hidden>Cancel</button></div>'
+    + '<div class="prompt-block" style="background:rgba(255,255,255,.04);margin-top:20px">'
+    + '<p style="font-size:14px;font-weight:800;margin-bottom:8px">Mandatory consistency rules</p>'
+    + '<ul class="rules">'+L.CHARACTER_RULES.map(function(r){return '<li>'+esc(r)+'</li>';}).join("")+'</ul></div>'
+    + '</form><div id="char-list"></div></div></main>';
+}
+function bindCharacters(){
+  var editingId=null, pendingImage="";
+  function paintList(){
+    var root=$("#char-list");
+    if(!state.characters.length){
+      root.innerHTML=emptyState("No characters yet",
+        "Create your first Identity Lock — for example Milo in a turquoise hoodie — then reuse it in the Video Generator and Scene Builder.");
+      return;
+    }
+    root.innerHTML='<div class="char-grid">'+state.characters.map(function(c){
+      var block=L.characterBlock(c);
+      return '<article class="char-card glass">'
+        + (c.image?'<img class="ref" src="'+c.image+'" alt="Reference image for '+esc(c.name)+'" />':"")
+        + '<h3 style="font-size:17px;font-weight:800">'+esc(c.name)+'</h3>'
+        + '<p style="font-size:13px;color:var(--dim);line-height:1.65;margin-top:6px">'
+        + esc([c.ageRange,c.hairstyle,c.clothing].filter(Boolean).join(" · ")||"Identity lock profile")+'</p>'
+        + '<div class="action-row">'+copyBtn(block,"Copy Reference Block")
+        + '<button type="button" class="btn-ghost" data-sheet="'+c.id+'" aria-label="View character sheet for '+esc(c.name)+'">'+icon("eye")+'Character Sheet</button>'
+        + '<button type="button" class="btn-ghost" data-nav="/cinematic-scene-builder" aria-label="Use '+esc(c.name)+' in scene builder">'+icon("film")+'Use in Scenes</button>'
+        + '<button type="button" class="btn-ghost" data-edit-char="'+c.id+'" aria-label="Edit '+esc(c.name)+'">'+icon("pencil")+'Edit</button>'
+        + '<button type="button" class="btn-ghost" data-delete-char="'+c.id+'" aria-label="Delete '+esc(c.name)+'">'+icon("trash-2")+'Delete</button>'
+        + '</div></article>';
+    }).join("")+'</div>';
+    $all("[data-sheet]",root).forEach(function(b){
+      b.addEventListener("click",function(){
+        var c=state.characters.filter(function(x){return x.id===+b.getAttribute("data-sheet");})[0];
+        if(!c) return;
+        var block=L.characterBlock(c);
+        $("#modal-root").innerHTML='<div class="modal-bg" id="modal-bg"><div class="modal glass-strong" role="dialog" aria-modal="true" aria-label="Character sheet for '+esc(c.name)+'">'
+          + '<div class="head"><h2 style="font-size:22px;font-weight:800">'+esc(c.name)+' — Character Sheet</h2>'
+          + '<button type="button" class="icon-btn" id="modal-close" aria-label="Close character sheet">'+icon("x")+'</button></div>'
+          + (c.image?'<img src="'+c.image+'" alt="Reference image for '+esc(c.name)+'" style="width:100%;height:220px;object-fit:cover;border-radius:16px;margin-bottom:16px" />':"")
+          + '<div class="scene-meta">'
+          + CHAR_FIELDS.filter(function(f){return c[f[0]];}).map(function(f){
+              return '<div class="cell"><b>'+esc(f[1].replace(" *",""))+'</b>'+esc(c[f[0]])+'</div>';
+            }).join("")
+          + '</div><div class="prompt-block" style="background:rgba(255,255,255,.04)"><div class="head"><h3>Reference Block</h3>'+copyBtn(block,"Copy Reference Block")+'</div>'
+          + '<p style="font-size:13.5px;line-height:1.7;color:var(--dim)">'+esc(block)+'</p></div>'
+          + '<ul class="rules">'+L.CHARACTER_RULES.map(function(r){return '<li>'+esc(r)+'</li>';}).join("")+'</ul>'
+          + '</div></div>';
+        function close(){ $("#modal-root").innerHTML=""; }
+        $("#modal-close").addEventListener("click",close);
+        $("#modal-bg").addEventListener("click",function(e){ if(e.target.id==="modal-bg") close(); });
+      });
+    });
+    $all("[data-edit-char]",root).forEach(function(b){
+      b.addEventListener("click",function(){
+        var c=state.characters.filter(function(x){return x.id===+b.getAttribute("data-edit-char");})[0];
+        if(!c) return;
+        editingId=c.id; pendingImage=c.image||"";
+        CHAR_FIELDS.forEach(function(f){ $("#c-"+f[0]).value=c[f[0]]||""; });
+        $("#char-form-title").textContent="Edit "+c.name;
+        $("#char-cancel").hidden=false;
+        window.scrollTo({top:0,behavior:"smooth"});
+      });
+    });
+    $all("[data-delete-char]",root).forEach(function(b){
+      b.addEventListener("click",function(){
+        state.characters=state.characters.filter(function(x){return x.id!==+b.getAttribute("data-delete-char");});
+        paintList(); toast("Character deleted.");
+      });
+    });
+  }
+  var fileInput=$("#c-image");
+  fileInput.addEventListener("change",function(){
+    var file=fileInput.files&&fileInput.files[0];
+    if(!file) return;
+    var reader=new FileReader();
+    reader.onload=function(){ pendingImage=String(reader.result||""); toast("Reference image attached for this session."); };
+    reader.readAsDataURL(file);
+  });
+  $("#char-cancel").addEventListener("click",function(){
+    editingId=null; pendingImage="";
+    CHAR_FIELDS.forEach(function(f){ $("#c-"+f[0]).value=""; });
+    $("#char-form-title").textContent="New Character Profile";
+    $("#char-cancel").hidden=true;
+  });
+  $("#char-form").addEventListener("submit",function(e){
+    e.preventDefault();
+    if(!val("c-name")){ toast("Give your character a name first."); $("#c-name").focus(); return; }
+    var c={id:editingId||nextCharId++, image:pendingImage};
+    CHAR_FIELDS.forEach(function(f){ c[f[0]]=val("c-"+f[0]); });
+    if(editingId){
+      state.characters=state.characters.map(function(x){return x.id===editingId?c:x;});
+      toast("Character updated for this session.");
+    } else {
+      state.characters.unshift(c);
+      toast("Character saved for this session — reuse it in generators and scenes.");
+    }
+    editingId=null; pendingImage="";
+    CHAR_FIELDS.forEach(function(f){ $("#c-"+f[0]).value=""; });
+    fileInput.value="";
+    $("#char-form-title").textContent="New Character Profile";
+    $("#char-cancel").hidden=true;
+    paintList();
+  });
+  paintList();
+}
+
+
+/* ---------- AI Tools ---------- */
+function viewAiTools(){
+  return '<main class="wrap page"><div class="page-head"><h1>AI Tools <span class="grad-text">Compatibility</span></h1>'
+    + '<p>The platform catalog behind every prompt\'s compatibility record. Statuses are honest: Native means written in the tool\'s format, Adaptable means use the optimized version, Limited means some detail may simplify.</p></div>'
+    + '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:28px 0 20px">'
+    + '<div class="seg" id="tool-kind">'
+    + [["all","All tools"],["image","Image AI"],["video","Video AI"],["text","Text AI"]].map(function(k,i){
+        return '<button type="button" data-kind="'+k[0]+'" class="'+(i===0?"active":"")+'" aria-label="Filter '+k[1]+'">'+k[1]+'</button>';
+      }).join("")+'</div>'
+    + '<select class="field" id="tool-tier" aria-label="Free or premium tools" style="width:auto">'
+    + '<option value="all">Free + Premium tools</option><option value="free">Free tools</option>'
+    + '<option value="freemium">Freemium tools</option><option value="premium">Premium tools</option></select>'
+    + '<span style="font-size:12.5px;color:var(--dim)">Tier describes the AI tool itself — every PromptVerse prompt stays free.</span></div>'
+    + '<div id="tool-list"></div></main>';
+}
+function bindAiTools(){
+  var kind="all", tier="all";
+  function paint(){
+    var list=PLATFORMS.filter(function(p){
+      return (kind==="all"||p.kind===kind)&&(tier==="all"||p.tier===tier);
+    });
+    var root=$("#tool-list");
+    if(!list.length){ root.innerHTML=emptyState("No tools match","Try a different kind or tier filter."); return; }
+    root.innerHTML='<div class="tool-grid">'+list.map(function(p){
+      var count=PROMPTS.filter(function(pr){
+        return pr.compatible.some(function(c){return c.platform===p.name;});
+      }).length;
+      return '<article class="tool-card glass card-hover"><div class="chip-row">'
+        + '<span class="chip chip-violet" style="text-transform:capitalize">'+p.kind+' AI</span>'
+        + '<span class="chip" style="text-transform:capitalize">'+p.tier+'</span>'
+        + (count?'<span class="chip">'+count+' compatible prompts</span>':"")+'</div>'
+        + '<h3>'+esc(p.name)+'</h3><p>'+esc(p.notes)+'</p>'
+        + '<p style="font-size:12.5px"><b style="color:var(--text)">Format:</b> '+esc(p.formatGuide)+'</p>'
+        + '<div class="actions">'
+        + '<button type="button" class="btn-primary" data-nav="/explore?platform='+encodeURIComponent(p.name)+'" style="border-radius:999px;font-size:13px" aria-label="View prompts compatible with '+esc(p.name)+'">Compatible Prompts</button>'
+        + '<button type="button" class="btn-ghost" data-nav="/ai-tools/'+p.slug+'" style="border-radius:999px" aria-label="'+esc(p.name)+' detail page">Details</button>'
+        + '</div></article>';
+    }).join("")+'</div>';
+  }
+  $all("#tool-kind [data-kind]").forEach(function(b){
+    b.addEventListener("click",function(){
+      kind=b.getAttribute("data-kind");
+      $all("#tool-kind [data-kind]").forEach(function(x){x.classList.toggle("active",x===b);});
+      paint();
+    });
+  });
+  $("#tool-tier").addEventListener("change",function(){ tier=this.value; paint(); });
+  paint();
+}
+function viewAiToolDetail(slug){
+  var p=PLATFORMS.filter(function(x){return x.slug===slug;})[0];
+  if(!p) return '<main class="wrap page">'+emptyState("AI tool not found","This platform is not in the catalog.",
+    '<button type="button" class="btn-primary" data-nav="/ai-tools">All AI Tools</button>')+'</main>';
+  var compatible=PROMPTS.filter(function(pr){
+    return pr.compatible.some(function(c){return c.platform===p.name;});
+  }).sort(function(a,b){return b.qualityScore-a.qualityScore;});
+  var genRoute=p.kind==="video"?"/generator/video":p.kind==="image"?"/generator/image":"/generator/universal";
+  return '<main class="wrap page">'
+    + '<button type="button" class="back-link" data-nav="/ai-tools">← AI Tools Compatibility</button>'
+    + '<div class="page-head" style="margin-top:8px"><div class="chip-row" style="margin-bottom:12px">'
+    + '<span class="chip chip-violet" style="text-transform:capitalize">'+p.kind+' AI</span>'
+    + '<span class="chip" style="text-transform:capitalize">'+p.tier+' tool</span>'
+    + '<span class="chip chip-free">Prompts free</span></div>'
+    + '<h1>'+esc(p.name)+'</h1><p>'+esc(p.notes)+'</p></div>'
+    + '<div class="feature-grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:28px">'
+    + '<div class="feature glass"><h3>Prompt Format</h3><p>'+esc(p.formatGuide)+'</p></div>'
+    + '<div class="feature glass"><h3>How PromptVerse adapts</h3><p>Every compatible prompt carries a '+esc(p.name)
+    + '-optimized version restructured for this format, an honest Native / Adaptable / Limited status, and error-prevention clauses. '
+    + 'Compatibility is never claimed as verified without a recorded real test.</p></div></div>'
+    + '<div class="action-row" style="margin-top:24px">'
+    + '<button type="button" class="btn-primary btn-pill" data-nav="/explore?platform='+encodeURIComponent(p.name)+'" aria-label="Browse '+esc(p.name)+' prompts">Browse '+esc(p.name)+' Prompts</button>'
+    + '<button type="button" class="btn-ghost btn-pill" data-nav="'+genRoute+'" aria-label="Generate a '+esc(p.name)+' prompt">Generate for '+esc(p.name)+'</button></div>'
+    + '<section class="block" style="margin-top:64px">'
+    + sectionHead("Top "+esc(p.name)+" Prompts", compatible.length+" compatible prompts in the library, highest quality first.")
+    + (compatible.length
+      ? '<div class="grid-cards">'+compatible.slice(0,8).map(promptCard).join("")+'</div>'
+      : emptyState("No library prompts list "+p.name+" yet","Use the generator to build a "+p.name+"-formatted prompt instead.",
+          '<button type="button" class="btn-primary" data-nav="'+genRoute+'">Generate a Prompt</button>'))
+    + '</section></main>';
+}
+
+/* ---------- Marketplace ---------- */
+function viewMarketplace(){
+  return '<main class="wrap page"><div class="section-head"><div>'
+    + '<h2 style="font-size:34px">Prompt <span class="grad-text">Marketplace</span></h2>'
+    + '<p>Every prompt here is free, with honest labels. No duplicate or low-quality listings, no false compatibility, no fabricated reviews.</p></div>'
+    + '<button type="button" class="btn-primary btn-pill" id="m-submit-toggle" aria-label="Submit a prompt for review">'+icon("plus")+'Submit a Prompt</button></div>'
+    + '<div id="m-submit"></div>'
+    + '<div class="filter-bar"><div class="search-box">'+icon("search")
+    + '<input class="field" id="m-query" aria-label="Search marketplace" placeholder="Search marketplace…" /></div>'
+    + '<select class="field" id="m-type" aria-label="Marketplace type filter"><option value="all">All types</option><option value="image">Image</option><option value="video">Video</option><option value="animation">Animation</option></select>'
+    + '<select class="field" id="m-platform" aria-label="Marketplace AI tool filter">'+platformOptions("all","",true)+'</select></div>'
+    + '<p class="result-count" id="m-count" role="status"></p><div id="m-results"></div>'
+    + '<section class="block" style="margin-top:64px">'
+    + sectionHead("Prompt Packs","","<button type=\"button\" class=\"view-all\" data-nav=\"/prompt-packs\" aria-label=\"All prompt packs\">All packs</button>")
+    + '<div class="grid-packs">'+PACKS.slice(0,5).map(packCard).join("")+'</div></section>'
+    + '<section class="block">'+sectionHead("Creators","Creators with prompts in the current marketplace view. Counts are real listings.")
+    + '<div id="m-creators" class="chip-row"></div></section></main>';
+}
+function bindMarketplace(){
+  var f={query:"",type:"all",platform:"",compatStatus:"all",status:"all",sort:"quality",limit:12};
+  function paint(){
+    var list=filterPrompts(f);
+    $("#m-count").textContent=list.length+" free marketplace prompt"+(list.length===1?"":"s");
+    var box=$("#m-results");
+    box.innerHTML=list.length
+      ? '<div class="grid-cards">'+list.slice(0,f.limit).map(promptCard).join("")+'</div>'
+        +(list.length>f.limit?'<div class="load-more"><button type="button" class="btn-ghost" id="m-more" style="border-radius:999px;padding:12px 24px">Load more ('+(list.length-f.limit)+' remaining)</button></div>':"")
+      : emptyState("No marketplace prompts match","Try widening the filters.");
+    var more=$("#m-more");
+    if(more) more.addEventListener("click",function(){f.limit+=12;paint();});
+    var creators={};
+    list.forEach(function(p){ creators[p.creator]=(creators[p.creator]||0)+1; });
+    $("#m-creators").innerHTML=Object.keys(creators).map(function(name){
+      return '<span class="chip" style="padding:8px 14px;font-size:13px">'+icon("user")+esc(name)+' · '+creators[name]+' listings</span>';
+    }).join("")||'<span style="font-size:13px;color:var(--dim)">No creators in this view.</span>';
+  }
+  $("#m-query").addEventListener("input",function(){f.query=this.value;f.limit=12;paint();});
+  $("#m-type").addEventListener("change",function(){f.type=this.value;f.limit=12;paint();});
+  $("#m-platform").addEventListener("change",function(){f.platform=this.value;f.limit=12;paint();});
+  var open=false;
+  $("#m-submit-toggle").addEventListener("click",function(){
+    open=!open;
+    var root=$("#m-submit");
+    if(!open){ root.innerHTML=""; return; }
+    root.innerHTML='<form class="form-card glass" id="m-form" style="margin-bottom:24px">'
+      + '<h3 style="font-size:18px;font-weight:800;margin-bottom:6px">Submit a Prompt for Review</h3>'
+      + '<p style="font-size:13px;color:var(--dim);line-height:1.65;margin-bottom:18px">Marketplace quality rules: no duplicates, no low-quality prompts, no false compatibility claims, no fake verification labels. '
+      + 'On this public page your submission is added to this browser session only, labeled “pending review”, and resets on reload — nothing is published or stored server-side.</p>'
+      + '<div class="form-2col">'
+      + textIn("m-title","Title *","e.g. Neon Rain Ronin — Kling Scene")
+      + textIn("m-creator","Creator name","Your creator name")
+      + '</div>'
+      + textIn("m-description","Description","What outcome does this prompt produce?",true)
+      + fieldHtml("Full prompt *",'<textarea class="field prompt-mono" id="m-body" rows="6" aria-label="Submission prompt body" placeholder="Detailed prompt with identity lock, camera, lighting and error prevention…"></textarea>')
+      + fieldHtml("Negative prompt",'<textarea class="field prompt-mono" id="m-negative" rows="2" aria-label="Submission negative prompt"></textarea>')
+      + '<div class="form-2col">'
+      + selectIn("m-ptype","Type",["image","video","animation","text"])
+      + platformIn("m-pplatform","all","Best platform","Kling AI")
+      + textIn("m-category","Category","e.g. Cinematic Hollywood")
+      + '</div>'
+      + '<button type="submit" class="btn-primary" style="padding:13px 22px" aria-label="Submit prompt for review">Submit for Review</button></form>';
+    $("#m-form").addEventListener("submit",function(e){
+      e.preventDefault();
+      var title=val("m-title"), body=val("m-body");
+      if(title.length<3||body.length<20){ toast("Title and a detailed prompt of 20+ characters are required."); return; }
+      var type=val("m-ptype"), platform=val("m-pplatform");
+      var q=L.analyzeQuality(body,val("m-negative"),type,"",platform);
+      var catName=val("m-category")||"Community";
+      var cat=CATEGORIES.filter(function(c){return c.name.toLowerCase()===catName.toLowerCase();})[0];
+      PROMPTS.unshift({id:Math.max.apply(null,PROMPTS.map(function(p){return p.id;}))+1,
+        slug:L.slugify(title),title:title,
+        description:val("m-description")||(catName+" "+type+" prompt submitted for review."),
+        body:body,negative:val("m-negative"),settings:"Best platform: "+platform+".",
+        type:type,categoryName:cat?cat.name:catName,categorySlug:cat?cat.slug:"community",
+        hue:cat?cat.hue:275,bestPlatform:platform,
+        compatible:[{platform:platform,status:"Unverified",notes:"Compatibility not yet checked — pending review."}],
+        tags:[catName,type,platform],characterLock:"",continuity:"",
+        quality:q,qualityScore:q.score,status:"unverified",
+        creator:val("m-creator")||"Community creator",session:true});
+      open=false; root.innerHTML="";
+      f.query=""; $("#m-query").value=""; paint();
+      toast("Added to this session as pending review. It resets on reload.");
+      window.scrollTo({top:0,behavior:"smooth"});
+    });
+  });
+  paint();
+}
+
+/* ---------- Packs ---------- */
+function viewPacks(){
+  return '<main class="wrap page"><div class="page-head"><h1>Prompt <span class="grad-text">Packs</span></h1>'
+    + '<p>Curated collections with real prompt counts and compatibility notes. Every prompt inside individually passes the quality system — and every pack is free.</p></div>'
+    + '<div class="grid-packs wide" style="margin-top:32px">'+PACKS.map(packCard).join("")+'</div></main>';
+}
+function viewPackDetail(slug){
+  var pack=PACKS.filter(function(p){return p.slug===slug;})[0];
+  if(!pack) return '<main class="wrap page">'+emptyState("Pack not found","This pack does not exist.",
+    '<button type="button" class="btn-primary" data-nav="/prompt-packs">All Prompt Packs</button>')+'</main>';
+  return '<main class="wrap page">'
+    + '<button type="button" class="back-link" data-nav="/prompt-packs">← Prompt Packs</button>'
+    + '<div class="detail-cover glass" style="margin-top:12px">'+coverArt(pack.hue,pack.slug,"pack","",pack.categorySlugs[0],true)+'</div>'
+    + '<h1 style="font-size:34px;font-weight:800;margin-top:24px">'+esc(pack.name)+'</h1>'
+    + '<p style="font-size:15px;line-height:1.7;color:var(--dim);margin-top:10px;max-width:760px">'+esc(pack.description)+'</p>'
+    + '<div class="chip-row" style="margin-top:16px"><span class="chip">'+icon("layers")+pack.promptCount+' prompts</span>'
+    + '<span class="chip chip-free">Free</span><span class="chip">Quality labels on every prompt</span>'
+    + pack.categorySlugs.map(function(s){
+        var c=CAT_BY_SLUG[s];
+        return c?'<button type="button" class="chip" data-nav="/categories/'+s+'" style="min-height:32px">'+esc(c.name)+'</button>':"";
+      }).join("")+'</div>'
+    + '<p style="font-size:13.5px;color:var(--dim);line-height:1.65;margin-top:14px"><b style="color:var(--text)">Compatibility:</b> '+esc(pack.compatibility)+'</p>'
+    + '<div class="action-row"><button type="button" class="btn-primary btn-pill" id="pack-download" aria-label="Download this free pack as a text file">'
+    + icon("download")+'Download Free Pack (.txt)</button></div>'
+    + '<section class="block" style="margin-top:56px">'
+    + sectionHead("Pack Preview","Every prompt in the pack, with its own quality score and label — all free to open and copy.")
+    + '<div class="grid-cards">'+pack.prompts.map(promptCard).join("")+'</div></section></main>';
+}
+function bindPackDetail(slug){
+  var pack=PACKS.filter(function(p){return p.slug===slug;})[0];
+  if(!pack) return;
+  var btn=$("#pack-download");
+  if(btn) btn.addEventListener("click",function(){
+    var text=pack.name+"\n"+pack.description+"\nCompatibility: "+pack.compatibility+"\nFree pack from PromptVerse AI\n\n"
+      + pack.prompts.map(function(p,i){
+          return (i+1)+". "+p.title+" ("+p.categoryName+" · "+p.type+" · Best: "+p.bestPlatform+" · Quality "+p.qualityScore+"/100)\n"
+            +"PROMPT: "+p.body+"\nNEGATIVE: "+p.negative+"\nSETTINGS: "+p.settings+"\n";
+        }).join("\n");
+    downloadText(pack.slug+".txt",text);
+    toast("Free pack downloaded.");
+  });
+}
+
+/* ---------- Pricing: everything free ---------- */
+function viewPricing(){
+  var included=[
+    ["book-open","All 300 library prompts","150 image + 150 video/animation prompts across 50 categories, each with compatibility records and platform-optimized versions."],
+    ["layers","All 10 prompt packs","Cinematic, luxury car, viral social, kids animation, product ads, anime, character consistency, storytelling, business and horror packs."],
+    ["wand-sparkles","All generators","Image, video and universal template-based generators with negative prompts, settings and quality scores."],
+    ["film","Cinematic Scene Builder","Connected scenes with Character Identity Lock, Scene Continuity Lock, copy-all and text export."],
+    ["gauge","Quality Checker + Improve","18-point structural analysis, heuristic score, detected issues, fixes and one-click template improvement."],
+    ["users","Character profiles","Reusable Identity Locks with reference blocks you can paste into every scene."]
+  ];
+  return '<main class="wrap page" style="text-align:center">'
+    + '<span class="chip chip-free" style="padding:7px 14px;font-size:13px;white-space:normal;text-align:center;line-height:1.45">No premium tier · No plans · No checkout</span>'
+    + '<h1 style="font-size:44px;font-weight:800;letter-spacing:-.02em;margin-top:18px">Everything is <span class="grad-text">Free</span></h1>'
+    + '<p style="max-width:680px;margin:16px auto 0;font-size:16px;line-height:1.7;color:var(--dim)">'
+    + 'For now, the complete PromptVerse AI library and toolkit are free for everyone. There is nothing to buy, no account to create, and no locked prompt anywhere on this site.</p>'
+    + '<div class="hero-cta" style="margin-top:28px">'
+    + '<button type="button" class="btn-primary btn-pill" data-nav="/explore" aria-label="Explore free prompts">Explore Free Prompts</button>'
+    + '<button type="button" class="btn-ghost btn-pill" data-nav="/prompt-packs" aria-label="Browse free prompt packs" style="background:var(--glass)">Free Prompt Packs</button>'
+    + '<button type="button" class="btn-ghost btn-pill" data-nav="/generator" aria-label="Open the free prompt generator" style="background:var(--glass)">Generate a Prompt</button></div>'
+    + '<div class="feature-grid" style="margin-top:56px;text-align:left">'
+    + included.map(function(f){
+        return '<article class="feature glass"><span class="ficon">'+icon(f[0])+'</span><h3>'+f[1]+'</h3><p>'+f[2]+'</p>'
+          + '<p style="margin-top:12px"><span class="chip chip-free">Free</span></p></article>';
+      }).join("")
+    + '</div>'
+    + '<div class="panel glass" style="margin-top:40px;text-align:left">'
+    + '<h2 style="font-size:20px;font-weight:800;margin-bottom:10px">Honest notes</h2>'
+    + '<ul class="rules" style="font-size:14px">'
+    + '<li>Some AI tools themselves (Midjourney, Google Veo, Runway…) charge for generation — that is their pricing, not ours. Every PromptVerse prompt for them is free.</li>'
+    + '<li>Generators on this public page are template-based and labeled; no live AI model is connected here.</li>'
+    + '<li>Favorites, characters, projects and saved prompts live in your browser session only and reset on reload. Download anything you want to keep.</li>'
+    + '<li>If a premium tier ever arrives, it will be announced here first — nothing you see today is locked behind it.</li>'
+    + '</ul></div></main>';
+}
+
+/* ---------- My Library (session) ---------- */
+function viewLibrary(){
+  var favs=PROMPTS.filter(function(p){return state.favorites[p.id];});
+  return '<main class="wrap page"><div class="page-head"><h1>My <span class="grad-text">Library</span></h1>'
+    + '<p>Your favorites, saved generations, characters and projects from this browser session. Nothing is stored server-side on this public page — everything here resets when you reload, so download what you want to keep.</p></div>'
+    + '<section class="block" style="margin-top:40px">'+sectionHead("Favorite Prompts", favs.length?favs.length+" saved this session.":"")
+    + (favs.length?'<div class="grid-cards">'+favs.map(promptCard).join("")+'</div>'
+      :emptyState("No favorites yet","Tap the heart on any prompt card to keep it here for this session.",
+          '<button type="button" class="btn-primary" data-nav="/explore">Explore Prompts</button>'))
+    + '</section>'
+    + '<section class="block">'+sectionHead("Generated Prompts", state.generated.length?state.generated.length+" saved this session.":"")
+    + (state.generated.length
+      ? state.generated.map(function(g){
+          return '<div class="prompt-block glass"><div class="head"><h3>'+esc(g.title)+'</h3>'
+            + '<span class="chip-row"><span class="chip chip-violet">'+esc(g.platform)+'</span>'
+            + '<span class="chip">Quality '+g.qualityScore+'/100</span>'+copyBtn(g.body,"Copy Prompt")+'</span></div>'
+            + '<p class="prompt-mono">'+esc(g.body)+'</p>'
+            + (g.negative?'<p style="font-size:12.5px;color:var(--dim);margin-top:10px;line-height:1.6"><b style="color:var(--text)">Negative:</b> '+esc(g.negative)+'</p>':"")
+            + '</div>';
+        }).join("")
+      : emptyState("No generated prompts saved","Generate a prompt and choose “Save to My Library” to keep it here for this session.",
+          '<button type="button" class="btn-primary" data-nav="/generator">Open Generators</button>'))
+    + '</section>'
+    + '<section class="block">'+sectionHead("My Characters & Projects")
+    + '<div class="feature-grid">'
+    + '<article class="feature glass"><span class="ficon">'+icon("users")+'</span><h3>Characters</h3>'
+    + '<p>'+(state.characters.length?state.characters.length+" identity-lock profile(s) this session: "+esc(state.characters.map(function(c){return c.name;}).join(", "))+".":"No character profiles yet this session.")+'</p>'
+    + '<button type="button" data-nav="/characters" aria-label="Open characters">Open Characters</button></article>'
+    + '<article class="feature glass"><span class="ficon">'+icon("film")+'</span><h3>Scene Projects</h3>'
+    + '<p>'+(state.projects.length?state.projects.length+" connected-scene project(s) this session. Export them as text to keep them.":"No scene projects yet this session.")+'</p>'
+    + '<button type="button" data-nav="/cinematic-scene-builder" aria-label="Open scene builder">Open Scene Builder</button></article>'
+    + '<article class="feature glass"><span class="ficon">'+icon("layers")+'</span><h3>Free Prompt Packs</h3>'
+    + '<p>All 10 packs are free to browse and download as text files — no account, no checkout.</p>'
+    + '<button type="button" data-nav="/prompt-packs" aria-label="Browse free packs">Browse Packs</button></article>'
+    + '</div></section></main>';
+}
+
+/* ---------- Static pages ---------- */
+function staticPage(title, bodyHtml){
+  return '<main class="wrap page"><div class="page-head"><h1>'+esc(title)+'</h1></div>'
+    + '<div class="static-body" style="margin-top:24px">'+bodyHtml+'</div></main>';
+}
+function viewAbout(){
+  return staticPage("About PromptVerse AI",
+    '<p>PromptVerse AI is the universe of powerful AI prompts: a free library and toolkit for creating better AI images, videos and animation with fewer mistakes.</p>'
+    + '<h2>Our priorities</h2><ul>'
+    + '<li>Prompt accuracy over quantity — every starter prompt carries error-prevention clauses.</li>'
+    + '<li>Character consistency through reusable Identity Locks and reference blocks.</li>'
+    + '<li>Scene continuity through opening/ending frame locks across connected scenes.</li>'
+    + '<li>Honest labels: AI Reviewed, Tested and Verified mean exactly what they say.</li>'
+    + '<li>Real compatibility records for '+PLATFORMS.length+' AI platforms, with genuinely restructured optimized versions.</li></ul>'
+    + '<h2>What runs here</h2><p>The library holds '+PROMPTS.length+' prompts across '+CATEGORIES.length+' categories, '
+    + 'with sample previews on every category and prompt card showing the kind of picture or video each style produces. '
+    + 'Generators, improvement and scene building on this public page are template-based and labeled as such — no live AI model is connected here. '
+    + 'Everything is free: no premium tier, plans, checkout or account. Favorites, characters and projects stay in your browser session.</p>');
+}
+function viewContact(){
+  return '<main class="wrap page"><div class="page-head"><h1>Contact</h1>'
+    + '<p>Questions, prompt requests, compatibility corrections or pack ideas — write your message here, then copy it into your email or messaging app. This public page has no server inbox, so nothing is sent or stored when you type.</p></div>'
+    + '<form class="form-card glass" id="contact-form" style="max-width:680px;margin-top:28px">'
+    + '<div class="form-2col">'
+    + textIn("ct-name","Your name","Your name")
+    + textIn("ct-email","Your email","you@example.com")
+    + '</div>'
+    + fieldHtml("Message",'<textarea class="field" id="ct-body" rows="6" aria-label="Message" placeholder="How can we help?"></textarea>')
+    + '<div class="action-row"><button type="submit" class="btn-primary" style="padding:13px 22px" aria-label="Copy message">'+icon("send")+'Copy Message</button>'
+    + '<button type="button" class="btn-ghost" id="ct-download">'+icon("download")+'Download as .txt</button></div>'
+    + '<p id="ct-error" aria-live="polite" style="font-size:13.5px;font-weight:600;color:var(--amber);margin-top:12px"></p>'
+    + '</form></main>';
+}
+function bindContact(){
+  function message(){
+    return "Name: "+val("ct-name")+"\nEmail: "+val("ct-email")+"\n\n"+val("ct-body")+"\n";
+  }
+  function valid(){
+    var ok = val("ct-name") && val("ct-email").indexOf("@")>0 && val("ct-body").length>=3;
+    $("#ct-error").textContent = ok?"":"Enter your name, a valid email and a message first.";
+    return ok;
+  }
+  $("#contact-form").addEventListener("submit",function(e){
+    e.preventDefault();
+    if(!valid()) return;
+    copyText(message()).then(function(ok){
+      toast(ok?"Message copied — paste it into your email app to send.":"Copy failed — select the text manually.");
+    });
+  });
+  $("#ct-download").addEventListener("click",function(){
+    if(!valid()) return;
+    downloadText("promptverse-message.txt",message());
+    toast("Message downloaded.");
+  });
+}
+function viewTerms(){
+  return staticPage("Terms of Service",
+    '<p>By using PromptVerse AI you agree to these terms for this public deployment.</p>'
+    + '<h2>Prompts and content</h2><ul>'
+    + '<li>Library prompts may be used in your own creative and commercial projects, subject to the terms of the AI platform you generate with.</li>'
+    + '<li>Creator submissions remain the creator\'s work; submitting grants PromptVerse a license to review and publish the prompt free in this marketplace.</li>'
+    + '<li>Do not submit prompts you do not have rights to, or content that violates platform policies.</li></ul>'
+    + '<h2>Quality labels</h2><p>Quality scores are heuristics, not guarantees of AI output. Tested and Verified labels reflect recorded tests and human review as described on each prompt. Sample previews are illustrative and are not tested outputs.</p>'
+    + '<h2>Free access</h2><p>Every prompt, pack and generator is free for now: there is no premium tier, subscription or checkout, and no payment is collected. No account is created on this public page; favorites, characters and projects exist only in your browser session.</p>'
+    + '<h2>Acceptable use</h2><p>Do not use PromptVerse to generate deceptive impersonations, infringing content, or material that violates the policies of the AI platforms you use.</p>');
+}
+function viewPrivacy(){
+  return staticPage("Privacy Policy",
+    '<p>This public page stores nothing on a server. There is no account, no database and no checkout.</p>'
+    + '<h2>What stays in your browser</h2><ul>'
+    + '<li>Favorites, character profiles (including any reference image you attach), scene projects, saved generated prompts and marketplace submissions — all in memory for this session only, gone on reload.</li>'
+    + '<li>Nothing is written to cookies or browser storage by this page.</li></ul>'
+    + '<h2>What is not collected</h2><p>No passwords, no payment details (everything is free), no advertising trackers, and no analytics identifiers are embedded by PromptVerse on this page.</p>'
+    + '<h2>Template processing</h2><p>Generators, the quality checker, improvement and scene building run entirely in your browser using structured templates. Your inputs never leave your device unless you copy or download them yourself.</p>'
+    + '<h2>Your control</h2><p>Reload the page to clear everything from the session, or delete characters and projects individually at any time.</p>');
+}
+function viewFaq(){
+  return '<main class="wrap page"><div class="page-head"><h1>Frequently Asked <span class="grad-text">Questions</span></h1>'
+    + '<p>Honest answers about consistency, labels, scores, sample previews and the free public page.</p></div>'
+    + '<div style="max-width:860px;margin-top:28px" id="faq-root"></div></main>';
+}
+
+/* ---------- router ---------- */
+function render(){
+  var route=parseRoute();
+  var p=route.parts;
+  renderHeader(route);
+  renderFooter();
+  var html, bind=null;
+  if(p.length===0){ html=viewHome(); bind=bindHome; }
+  else if(p[0]==="explore"){ html=viewExplore(route,{title:"Explore Prompts",sub:"Search and filter the full free library by type, category, AI tool, compatibility and quality label."});
+    bind=function(){bindExplore(route,{});}; }
+  else if(p[0]==="image-prompts"){ var pr1={type:"image",title:"Image Prompts",sub:"150 image prompts across 25 categories, each with compatibility records and platform versions."};
+    html=viewExplore(route,pr1); bind=function(){bindExplore(route,pr1);}; }
+  else if(p[0]==="video-prompts"){ var pr2={type:"video",title:"Video Prompts",sub:"Cinematic video prompts with continuity locks, camera direction and sound design."};
+    html=viewExplore(route,pr2); bind=function(){bindExplore(route,pr2);}; }
+  else if(p[0]==="animation-prompts"){ var pr3={type:"animation",title:"Animation Prompts",sub:"3D cartoon, kids nursery rhymes, anime and consistent-character storytelling prompts."};
+    html=viewExplore(route,pr3); bind=function(){bindExplore(route,pr3);}; }
+  else if(p[0]==="categories"&&p[1]){ var pr4={categorySlug:p[1]};
+    html=viewExplore(route,pr4); bind=function(){bindExplore(route,pr4);}; }
+  else if(p[0]==="prompts"&&p[1]){ html=viewPromptDetail(+p[1]); bind=function(){bindPromptDetail(+p[1]);}; }
+  else if(p[0]==="generator"&&p[1]==="image"){ html=viewImageGenerator(); bind=bindImageGenerator; }
+  else if(p[0]==="generator"&&p[1]==="video"){ html=viewVideoGenerator(); bind=bindVideoGenerator; }
+  else if(p[0]==="generator"&&p[1]==="universal"){ html=viewUniversalGenerator(); bind=bindUniversalGenerator; }
+  else if(p[0]==="generator"){ html=viewGeneratorHub(); }
+  else if(p[0]==="cinematic-scene-builder"){ html=viewSceneBuilder(); bind=bindSceneBuilder; }
+  else if(p[0]==="prompt-quality-checker"){ html=viewQualityChecker(); bind=bindQualityChecker; }
+  else if(p[0]==="characters"){ html=viewCharacters(); bind=bindCharacters; }
+  else if(p[0]==="ai-tools"&&p[1]){ html=viewAiToolDetail(p[1]); }
+  else if(p[0]==="ai-tools"){ html=viewAiTools(); bind=bindAiTools; }
+  else if(p[0]==="marketplace"){ html=viewMarketplace(); bind=bindMarketplace; }
+  else if(p[0]==="prompt-packs"&&p[1]){ html=viewPackDetail(p[1]); bind=function(){bindPackDetail(p[1]);}; }
+  else if(p[0]==="prompt-packs"){ html=viewPacks(); }
+  else if(p[0]==="pricing"||p[0]==="free"){ html=viewPricing(); }
+  else if(p[0]==="library"||p[0]==="dashboard"||p[0]==="favorites"){ html=viewLibrary(); }
+  else if(p[0]==="faq"){ html=viewFaq(); bind=function(){bindFaq($("#faq-root"),FAQ_ITEMS);}; }
+  else if(p[0]==="about"){ html=viewAbout(); }
+  else if(p[0]==="contact"){ html=viewContact(); bind=bindContact; }
+  else if(p[0]==="terms"){ html=viewTerms(); }
+  else if(p[0]==="privacy"){ html=viewPrivacy(); }
+  else { html='<main class="wrap page">'+emptyState("Page not found","That page does not exist — but everything that does is free.",
+      '<button type="button" class="btn-primary" data-nav="/">Back Home</button>')+'</main>'; }
+  $("#app").innerHTML=html;
+  if(bind) bind();
+  window.scrollTo(0,0);
+}
+
+/* ---------- global actions ---------- */
+document.addEventListener("click",function(e){
+  var nav=e.target.closest("[data-nav]");
+  if(nav){ state.menuOpen=false; navigate(nav.getAttribute("data-nav")); return; }
+  var fav=e.target.closest("[data-fav]");
+  if(fav){
+    e.stopPropagation();
+    var id=+fav.getAttribute("data-fav");
+    if(state.favorites[id]){ delete state.favorites[id]; toast("Removed from favorites."); }
+    else { state.favorites[id]=true; toast("Added to favorites for this session."); }
+    renderHeader(parseRoute());
+    $all('[data-fav="'+id+'"]').forEach(function(b){
+      var on=!!state.favorites[id];
+      b.classList.toggle("on",on);
+      b.setAttribute("aria-pressed",String(on));
+      b.setAttribute("aria-label",on?"Remove from favorites":"Add to favorites");
+    });
+    return;
+  }
+  var copy=e.target.closest("[data-copy]");
+  if(copy){
+    e.stopPropagation();
+    var label=copy.querySelector("span");
+    copyText(copy.getAttribute("data-copy")).then(function(ok){
+      if(ok){
+        toast("Copied to clipboard.");
+        if(label){ var old=label.textContent; label.textContent="Copied";
+          setTimeout(function(){label.textContent=old;},1800); }
+      } else toast("Copy failed — select the text manually.");
+    });
+    return;
+  }
+  var open=e.target.closest("[data-open-prompt]");
+  if(open && !e.target.closest("[data-fav]")){ navigate("/prompts/"+open.getAttribute("data-open-prompt")); return; }
+  var pack=e.target.closest("[data-open-pack]");
+  if(pack){ navigate("/prompt-packs/"+pack.getAttribute("data-open-pack")); return; }
+});
+document.addEventListener("keydown",function(e){
+  if(e.key!=="Enter"&&e.key!==" ") return;
+  var card=e.target.closest&&e.target.closest("[data-open-prompt],[data-open-pack]");
+  if(card && e.target===card){
+    e.preventDefault();
+    if(card.hasAttribute("data-open-prompt")) navigate("/prompts/"+card.getAttribute("data-open-prompt"));
+    else navigate("/prompt-packs/"+card.getAttribute("data-open-pack"));
+  }
+  if(e.key==="Escape") $("#modal-root").innerHTML="";
+});
+window.addEventListener("hashchange",render);
+render();
+})();
